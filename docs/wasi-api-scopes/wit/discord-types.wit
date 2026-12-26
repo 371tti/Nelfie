@@ -1,0 +1,440 @@
+package nelfie:api@0.2.0;
+
+interface discord-types {
+    use common.{guild-id, channel-id, message-id, user-id, role-id, call-error, cursor, file, binary};
+
+    type snowflake = u64;
+    type interaction-id = string;
+    type connection-id = string;
+    type subscription-id = string;
+    type unix-ms = u64;
+
+    record upstream-error {
+        status: u16,
+        code: option<u32>,
+        retry-after-ms: option<u64>,
+    }
+
+    variant discord-error {
+        call(call-error),
+        upstream(upstream-error),
+        content-unavailable,
+        interaction-expired,
+        already-responded,
+    }
+
+    record guild {
+        id: guild-id,
+        name: string,
+    }
+
+    variant channel-kind {
+        text,
+        announcement,
+        voice,
+        stage,
+        category,
+        forum,
+        media,
+        public-thread,
+        announcement-thread,
+        private-thread,
+        other(u8),
+    }
+
+    enum thread-kind {
+        public-thread,
+        private-thread,
+    }
+
+    record channel {
+        id: channel-id,
+        guild: guild-id,
+        name: string,
+        kind: channel-kind,
+        position: option<s32>,
+        parent: option<channel-id>,
+        topic: option<string>,
+    }
+
+    record user {
+        id: user-id,
+        name: string,
+        global-name: option<string>,
+        bot: bool,
+    }
+
+    enum profile-image-kind {
+        avatar,
+        banner,
+        avatar-decoration,
+    }
+
+    enum member-profile-image-kind {
+        avatar,
+        banner,
+        avatar-decoration,
+    }
+
+    record user-profile {
+        user: user,
+        discriminator: u16,
+        system: option<bool>,
+        created-at-ms: unix-ms,
+        avatar-hash: option<string>,
+        banner-hash: option<string>,
+        avatar-decoration-hash: option<string>,
+        accent-color: option<u32>,
+    }
+
+    record member {
+        guild: guild-id,
+        user: user,
+        nick: option<string>,
+        roles: list<role-id>,
+        joined-at-ms: option<unix-ms>,
+        avatar-hash: option<string>,
+        banner-hash: option<string>,
+        avatar-decoration-hash: option<string>,
+    }
+
+    record embed-field {
+        name: string,
+        value: string,
+        inline: bool,
+    }
+
+    record embed {
+        title: option<string>,
+        description: option<string>,
+        url: option<string>,
+        rgb: option<u32>,
+        fields: list<embed-field>,
+    }
+
+    variant button-target {
+        custom-id(string),
+        url(string),
+    }
+
+    record button {
+        label: string,
+        target: button-target,
+        disabled: bool,
+    }
+
+    record mention-policy {
+        users: list<user-id>,
+        roles: list<role-id>,
+        everyone: bool,
+        replied-user: bool,
+    }
+
+    record poll {
+        question: string,
+        answers: list<string>,
+        duration-hours: u16,
+        allow-multiple: bool,
+    }
+
+    record attachment {
+        id: snowflake,
+        name: string,
+        length: u64,
+        mime: option<string>,
+    }
+
+    record message-body {
+        text: string,
+        embeds: list<embed>,
+        attachments: list<attachment>,
+        buttons: list<list<button>>,
+        poll: option<poll>,
+    }
+
+    record message {
+        id: message-id,
+        channel: channel-id,
+        author: user,
+        created-at-ms: unix-ms,
+        body: option<message-body>,
+    }
+
+    record message-ref {
+        channel: channel-id,
+        message: message-id,
+    }
+
+    record reaction-event {
+        channel: channel-id,
+        message: message-id,
+        user: user-id,
+        user-name: string,
+        display-name: string,
+        emoji: string,
+    }
+
+    record attachment-ref {
+        message: message-ref,
+        attachment: snowflake,
+    }
+
+    record draft {
+        text: string,
+        embeds: list<embed>,
+        attachments: list<file>,
+        buttons: list<list<button>>,
+        mentions: option<mention-policy>,
+    }
+
+    record send-message {
+        body: draft,
+        reply: option<message-id>,
+        tts: bool,
+        poll: option<poll>,
+        stickers: list<snowflake>,
+    }
+
+    record edit-message {
+        text: option<string>,
+        embeds: option<list<embed>>,
+        keep-attachments: option<list<snowflake>>,
+        add-attachments: list<file>,
+        buttons: option<list<list<button>>>,
+        mentions: option<mention-policy>,
+        suppress-embeds: option<bool>,
+    }
+
+    record page-request {
+        after: option<cursor>,
+        limit: u16,
+    }
+
+    record message-page {
+        items: list<message>,
+        next: option<cursor>,
+    }
+
+    variant emoji {
+        unicode(string),
+        custom(snowflake),
+    }
+
+    record voice-state {
+        user: user-id,
+        channel: option<channel-id>,
+        muted: bool,
+        deafened: bool,
+    }
+
+    record voice-state-snapshot {
+        channel: option<channel-id>,
+        muted: bool,
+        deafened: bool,
+    }
+
+    /// A gateway voice-state transition. `previous` is absent if no prior state
+    /// was observable when this subscription started.
+    record voice-state-event {
+        user: user-id,
+        display-name: string,
+        bot: option<bool>,
+        previous: option<voice-state-snapshot>,
+        current: voice-state-snapshot,
+    }
+
+    /// Deletion notice for a channel or thread the subscriber was authorized to see.
+    record channel-deleted-event {
+        guild: guild-id,
+        channel: channel-id,
+    }
+
+    record voice-connection {
+        id: connection-id,
+        channel: channel-id,
+    }
+
+    /// Interleaved 48 kHz stereo signed 16-bit PCM. `audio.send-i16` requires 1,920 samples per item.
+    type pcm-frame-i16 = list<s16>;
+
+    /// Interleaved 48 kHz stereo f32 PCM normalized to -1.0..=1.0; `audio.send-f32` requires 1,920 samples per item.
+    type pcm-frame-f32 = list<f32>;
+
+    /// Songbird's decoded Voice samples, interleaved signed 16-bit PCM.
+    record received-audio-i16 {
+        speaker: user-id,
+        samples: pcm-frame-i16,
+    }
+
+    /// Interleaved f32 PCM normalized to -1.0..=1.0; conversion from Songbird's decoded i16 occurs at the Core boundary.
+    record received-audio-f32 {
+        speaker: user-id,
+        samples: pcm-frame-f32,
+    }
+
+    type voice-input-i16 = tuple<stream<received-audio-i16>, future<result<_, discord-error>>>;
+    type voice-input-f32 = tuple<stream<received-audio-f32>, future<result<_, discord-error>>>;
+
+    enum event-kind {
+        message-created,
+        message-edited,
+        message-deleted,
+        reaction-added,
+        button-invoked,
+        modal-submitted,
+        channel-deleted,
+        voice-state-changed,
+    }
+
+    record event-filter {
+        kinds: list<event-kind>,
+        channels: list<channel-id>,
+    }
+
+    variant argument-value {
+        text(string),
+        integer(s64),
+        number(f64),
+        boolean(bool),
+        user(user-id),
+        channel(channel-id),
+        role(role-id),
+        attachment(attachment),
+    }
+
+    variant command-choice-value {
+        text(string),
+        integer(s64),
+        number(f64),
+    }
+
+    record command-choice {
+        name: string,
+        value: command-choice-value,
+    }
+
+    record argument {
+        name: string,
+        value: argument-value,
+    }
+
+    record invocation {
+        id: interaction-id,
+        guild: guild-id,
+        channel: channel-id,
+        user: user-id,
+        guild-admin: bool,
+        bot-admin: bool,
+        root: string,
+        path: list<string>,
+        arguments: list<argument>,
+    }
+
+    record autocomplete-invocation {
+        id: interaction-id,
+        guild: guild-id,
+        channel: channel-id,
+        user: user-id,
+        guild-admin: bool,
+        bot-admin: bool,
+        root: string,
+        path: list<string>,
+        focused-name: string,
+        focused-kind: argument-kind,
+        focused-value: string,
+        arguments: list<argument>,
+    }
+
+    record component-invocation {
+        id: interaction-id,
+        user: user-id,
+        message: message-ref,
+        custom-id: string,
+    }
+
+    record form-value {
+        id: string,
+        value: string,
+    }
+
+    record form-submission {
+        id: interaction-id,
+        guild: guild-id,
+        channel: channel-id,
+        user: user-id,
+        custom-id: string,
+        values: list<form-value>,
+    }
+
+    variant event {
+        message-created(message-ref),
+        message-edited(message-ref),
+        message-deleted(message-ref),
+        reaction-added(reaction-event),
+        button-invoked(component-invocation),
+        modal-submitted(form-submission),
+        channel-deleted(channel-deleted-event),
+        voice-state-changed(voice-state-event),
+    }
+
+    /// Core re-establishes the Gateway stream after transient failures and
+    /// rechecks intents and channel access. Events during recovery may be lost.
+    /// `done` resolves only when the subscription is cancelled or cannot resume.
+    record subscription {
+        events: stream<event>,
+        done: future<result<_, discord-error>>,
+    }
+
+    record text-field {
+        id: string,
+        label: string,
+        required: bool,
+        paragraph: bool,
+        max-length: option<u16>,
+    }
+
+    record modal {
+        id: string,
+        title: string,
+        fields: list<text-field>,
+    }
+
+    enum argument-kind {
+        text,
+        integer,
+        number,
+        boolean,
+        user,
+        channel,
+        role,
+        attachment,
+    }
+
+    record argument-spec {
+        name: string,
+        description: string,
+        kind: argument-kind,
+        required: bool,
+        choices: list<command-choice>,
+        autocomplete: bool,
+    }
+
+    record command-group {
+        name: string,
+        description: string,
+    }
+
+    record subcommand {
+        path: list<string>,
+        description: string,
+        arguments: list<argument-spec>,
+    }
+
+    record command-definition {
+        description: string,
+        arguments: list<argument-spec>,
+        groups: list<command-group>,
+        subcommands: list<subcommand>,
+    }
+
+}

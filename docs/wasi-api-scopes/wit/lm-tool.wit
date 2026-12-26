@@ -1,0 +1,19 @@
+package nelfie:api@0.2.0;
+
+interface lm-tool {
+    use common.{call-error};
+    use lm-types.{tool-id, tool-definition, tool-value, tool-context};
+
+    /// scope = extension.lm.tool.list
+    %list: async func() -> result<list<tool-definition>, call-error>;
+    /// scope = extension.lm.tool.invoke
+    invoke: async func(id: tool-id, arguments: tool-value, context: option<tool-context>) -> result<tool-value, call-error>;
+}
+
+interface lm-tool-service {
+    use common.{call-error, caller};
+    use lm-types.{tool-id, tool-definition, tool-value, tool-context};
+
+    %list: async func() -> result<list<tool-definition>, call-error>;
+    invoke: async func(requester: caller, id: tool-id, arguments: tool-value, context: option<tool-context>) -> result<tool-value, call-error>;
+}

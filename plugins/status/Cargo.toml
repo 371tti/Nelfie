@@ -1,0 +1,12 @@
+[package]
+name = "nelfie-status"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-plugin-sdk = { path = "../../tools/plugin-sdk", default-features = false }
+wit-bindgen = { version = "=0.62.0", features = ["async-spawn"] }

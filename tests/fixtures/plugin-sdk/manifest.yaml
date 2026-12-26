@@ -1,0 +1,5 @@
+manifest_version: 1
+plugin:
+  id: sdk-fixture
+  version: "1.0.0"
+  name: SDK Fixture

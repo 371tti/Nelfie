@@ -1,0 +1,54 @@
+package nelfie:api@0.2.0;
+
+// ABI validation worlds. Each Plugin selects its own imports and exports.
+world contract-client {
+    import discord-guild;
+    import discord-current-user;
+    import discord-gateway-metrics;
+    import discord-guild-channels;
+    import discord-channel;
+    import discord-typing;
+    import discord-message;
+    import discord-attachment;
+    import discord-reaction;
+    import discord-thread;
+    import discord-user-profile;
+    import discord-member;
+    import discord-guild-member;
+    import discord-ban;
+    import discord-event;
+    import discord-voice;
+    import discord-voice-audio;
+    import discord-interaction;
+    import discord-interaction-attachment;
+    import guild-plugins;
+    import runtime-info;
+    import plugin-config;
+    import storage-kv;
+    import lm-chat-session;
+    import lm-provider-catalog;
+    import lm-provider-generation;
+    import lm-provider-image-generate;
+    import lm-tool;
+    import discord-format;
+    import dynamic-dispatcher;
+}
+
+world contract-service {
+    export lifecycle;
+    export lm-chat-session-service;
+    export lm-provider-catalog;
+    export lm-provider-generation;
+    export lm-provider-image-generate;
+    export lm-tool-service;
+    export command-service;
+    export command-autocomplete-service;
+    export discord-format;
+    export dynamic-handler;
+}
+
+world lm-chat-example {
+    import lm-provider-generation;
+    import lm-tool;
+    export lm-chat-session-service;
+}

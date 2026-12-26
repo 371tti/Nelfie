@@ -1,0 +1,17 @@
+manifest_version: 1
+plugin:
+  id: discord-reply
+  version: "0.2.0"
+  name: Discord Reply
+  summary: LMの応答を会話への返信または指定Channelへ投稿します。
+  description: |-
+    LMが作成した応答を要求元Messageへの返信、またはGuild内の指定Channelへ1件投稿します。Mentionは対象User 1人に限定できます。
+  help: |-
+    Guild管理者が`discord-reply`のToolを許可するとLMから利用できます。要求元Message、Guild内Channel、投稿本文を指定してください。全体Mentionや複数UserへのMentionは行いません。
+use:
+  - core.discord.message.send
+provide:
+  - extension.lm.tool.list
+  - extension.lm.tool.invoke
+tools:
+  - send

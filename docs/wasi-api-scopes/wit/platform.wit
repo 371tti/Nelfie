@@ -1,0 +1,77 @@
+package nelfie:api@0.2.0;
+
+interface platform-types {
+    use common.{plugin-id, cursor};
+
+    record runtime-info {
+        version: string,
+        os: string,
+        arch: string,
+        uptime-seconds: u64,
+    }
+
+    record gateway-metrics {
+        ready: bool,
+        reconnecting: bool,
+        heartbeat-rtt-max-ms: option<u64>,
+        guild-count: u32,
+        voice-connected-guild-count: u32,
+    }
+
+    record plugin-info {
+        identity: plugin-id,
+        name: string,
+        description: option<string>,
+        enabled: bool,
+        command-root: option<string>,
+    }
+
+    record plugin-page {
+        items: list<plugin-info>,
+        next: option<cursor>,
+    }
+}
+
+interface guild-plugins {
+    use common.{call-error, cursor};
+    use platform-types.{plugin-page};
+
+    /// scope = core.bot-control.guild.plugin.list
+    %list: async func(after: option<cursor>, limit: u16) -> result<plugin-page, call-error>;
+}
+
+interface runtime-info {
+    use common.{call-error};
+    use platform-types.{runtime-info};
+
+    /// scope = core.runtime.info.get
+    get: async func() -> result<runtime-info, call-error>;
+}
+
+interface discord-gateway-metrics {
+    use common.{call-error};
+    use platform-types.{gateway-metrics};
+
+    /// scope = core.discord.gateway.metrics.get
+    get: async func() -> result<gateway-metrics, call-error>;
+}
+
+interface plugin-config {
+    use common.{call-error, json};
+
+    /// scope = core.plugin.config.get
+    get: async func() -> result<json, call-error>;
+}
+
+interface storage-kv {
+    use common.{call-error};
+
+    /// scope = core.storage.kv.get
+    get: async func(key: string) -> result<option<list<u8>>, call-error>;
+    /// scope = core.storage.kv.set
+    set: async func(key: string, value: list<u8>) -> result<_, call-error>;
+    /// scope = core.storage.kv.compare-exchange
+    compare-exchange: async func(key: string, expected: option<list<u8>>, replacement: option<list<u8>>) -> result<bool, call-error>;
+    /// scope = core.storage.kv.delete
+    delete: async func(key: string) -> result<bool, call-error>;
+}

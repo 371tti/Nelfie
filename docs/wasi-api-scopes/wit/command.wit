@@ -1,0 +1,25 @@
+package nelfie:api@0.2.0;
+
+// Core owns command registration and routing. These service exports are the
+// typed handler contract Core invokes for a Manifest command root.
+interface command-service {
+    use common.{call-error};
+    use discord-types.{invocation};
+
+    execute: async func(event: invocation) -> result<_, call-error>;
+}
+
+interface command-autocomplete-service {
+    use common.{call-error};
+    use discord-types.{autocomplete-invocation, command-choice};
+
+    autocomplete: async func(event: autocomplete-invocation) -> result<list<command-choice>, call-error>;
+}
+
+interface discord-format {
+    use common.{call-error};
+    use discord-types.{draft};
+
+    /// scope = extension.discord.format.message
+    message: async func(source: draft) -> result<draft, call-error>;
+}

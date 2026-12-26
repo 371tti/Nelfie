@@ -1,0 +1,151 @@
+manifest_version: 1
+plugin:
+  id: chat
+  version: "0.2.5"
+  name: Nelfie Chat
+  summary: Botへの@メンションに応答し、会話・モデル・履歴を管理します。
+  description: |-
+    ChannelごとのMention応答とBot管理者限定Auto-replyを提供します。LM会話、履歴、System Prompt、Text/Image Modelと利用RateをGuild内で管理し、選択中の画像モデルで生成画像を投稿できます。
+  help: |-
+    まず各Channelで`/chat enable`を実行します。既定の`mention`モードではBotを@メンションした投稿に応答します。`/chat ask`はSlash Commandからの個別会話、`/chat clear`はChannelの会話履歴消去です。Auto-replyへの切替はBot管理者限定です。Providerと許可するLM ToolをGuildで設定してください。
+use:
+  - core.plugin.config.get
+  - core.storage.kv.get
+  - core.storage.kv.set
+  - core.storage.kv.compare-exchange
+  - core.storage.kv.delete
+  - core.wasi.clocks.monotonic-clock.now
+  - core.wasi.clocks.monotonic-clock.wait-for
+  - core.wasi.clocks.system-clock.now
+  - core.discord.current-user.get
+  - core.discord.event.subscribe
+  - core.discord.channel.typing
+  - core.discord.message.get
+  - core.discord.message.list
+  - core.discord.message.send
+  - core.discord.interaction.defer
+  - core.discord.interaction.attachment.read
+  - core.discord.interaction.original.edit
+  - extension.lm.chat.session.create
+  - extension.lm.chat.session.fork
+  - extension.lm.chat.session.run-turn
+  - extension.lm.chat.session.close
+  - extension.lm.provider.list-models
+  - extension.lm.provider.generate
+  - extension.lm.provider.image.generate
+command:
+  description: 会話とチャンネルごとの応答設定を管理します。
+  groups:
+    - name: model
+      description: 会話モデルを確認・変更します。
+    - name: image-model
+      description: 画像生成モデルを確認・変更します。
+    - name: rate
+      description: 利用Rateを確認・設定します。
+  subcommands:
+    - path: [ask]
+      description: LMと会話します。
+      arguments:
+        - name: message
+          description: LMへ送るメッセージ
+          kind: text
+          required: false
+        - name: attachment
+          description: LMへ添付するファイル
+          kind: attachment
+          required: false
+        - name: reset
+          description: 会話を初期化してから送信する
+          kind: boolean
+          required: false
+    - path: [enable]
+      description: このチャンネルの会話を有効にします。
+      arguments:
+        - name: mode
+          description: mention または auto-reply
+          kind: text
+          required: false
+          choices:
+            - name: mention
+              value: mention
+            - name: auto-reply
+              value: auto-reply
+    - path: [disable]
+      description: このチャンネルの自動応答を無効にします。
+    - path: [clear]
+      description: このチャンネルの会話履歴を消去します。
+    - path: [status]
+      description: このチャンネルの応答設定を表示します。
+    - path: [prompt]
+      description: このチャンネルのシステムプロンプトを設定します。
+      arguments:
+        - name: text
+          description: このチャンネルで使うシステムプロンプト
+          kind: text
+          required: true
+    - path: [prompt-reset]
+      description: このチャンネルのシステムプロンプトをGuild既定値へ戻します。
+    - path: [model, get]
+      description: 自分の選択中モデルを表示します。
+    - path: [model, list]
+      description: 利用可能なモデルを表示します。
+    - path: [model, set]
+      description: 自分のモデルを変更します。
+      arguments:
+        - name: model_id
+          description: 利用するモデルID
+          kind: text
+          required: true
+          autocomplete: true
+    - path: [image-model, get]
+      description: 自分の選択中画像生成モデルを表示します。
+    - path: [image-model, list]
+      description: 利用可能な画像生成モデルを表示します。
+    - path: [image-model, set]
+      description: 自分の画像生成モデルを変更します。
+      arguments:
+        - name: model_id
+          description: 利用する画像生成モデルID
+          kind: text
+          required: true
+          autocomplete: true
+    - path: [image-model, generate]
+      description: 選択中の画像生成モデルで画像を生成して投稿します。
+      arguments:
+        - name: prompt
+          description: 生成する画像の説明
+          kind: text
+          required: true
+    - path: [rate, status]
+      description: User Rateの利用状況を表示します。
+      arguments:
+        - name: user
+          description: Guild管理者が確認する対象User
+          kind: user
+          required: false
+    - path: [rate, config]
+      description: Guild内UserのRateを設定します。
+      arguments:
+        - name: user
+          description: 対象User
+          kind: user
+          required: true
+        - name: limit
+          description: reset、unlimit、または追加する消費単位
+          kind: text
+          required: true
+          choices:
+            - {name: unlimit, value: unlimit}
+            - {name: reset, value: reset}
+            - {name: "1", value: "1"}
+            - {name: "2", value: "2"}
+            - {name: "3", value: "3"}
+            - {name: "5", value: "5"}
+            - {name: "10", value: "10"}
+            - {name: "30", value: "30"}
+            - {name: "60", value: "60"}
+            - {name: "120", value: "120"}
+            - {name: "300", value: "300"}
+            - {name: "600", value: "600"}
+            - {name: "1800", value: "1800"}
+            - {name: "3600", value: "3600"}

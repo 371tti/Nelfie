@@ -1,0 +1,32 @@
+package nelfie:api@0.2.0;
+
+interface dynamic-types {
+    use common.{call-error};
+
+    record request {
+        scope: string,
+        version: string,
+        payload: list<u8>,
+    }
+
+    variant error {
+        call(call-error),
+        schema-version,
+        invalid-payload,
+        invalid-response,
+        plugin(string),
+    }
+}
+
+interface dynamic-dispatcher {
+    use dynamic-types.{request, error};
+
+    invoke: async func(call: request) -> result<list<u8>, error>;
+}
+
+interface dynamic-handler {
+    use common.{caller};
+    use dynamic-types.{request, error};
+
+    handle: async func(requester: caller, call: request) -> result<list<u8>, error>;
+}

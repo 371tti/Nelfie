@@ -1,0 +1,31 @@
+manifest_version: 1
+plugin:
+  id: discord-tools
+  version: "0.2.0"
+  name: Discord Tools
+  summary: Discordの検索・参照・一部操作をLM Toolへ提供します。
+  description: |-
+    Guild内のMessage検索、Profile・添付参照、投稿編集、Reaction、Thread、Channel、Member、VC参加者の操作をLM Toolへ提供します。操作はPlugin RoleとBotの双方の権限で制限されます。
+  help: |-
+    Guild管理者が必要なTool IDごとに利用を許可してください。LMは同じGuild内で、許可された操作だけを実行できます。投稿編集やMember操作にはDiscord側の追加権限が必要です。
+use:
+  - core.discord.guild.channels.list
+  - core.discord.channel.get
+  - core.discord.message.get
+  - core.discord.message.list
+  - core.discord.message.edit
+  - core.discord.reaction.add
+  - core.discord.reaction.remove-own
+  - core.discord.thread.create
+  - core.discord.guild.member.search
+  - core.discord.member.get
+  - core.discord.member.profile.image.read
+  - core.discord.user.profile.get
+  - core.discord.user.profile.image.read
+  - core.discord.voice.state.list
+provide:
+  - extension.lm.tool.list
+  - extension.lm.tool.invoke
+tools:
+  - discord
+  - recent-messages

@@ -1,0 +1,68 @@
+manifest_version: 1
+plugin:
+  id: cron
+  version: "0.2.0"
+  name: Nelfie Cron
+  summary: Guildごとの定期実行Jobを管理し、LM Toolから操作します。
+  description: |-
+    Guildごとにスケジュール、Timezone、Prompt、投稿Channelを保存し、期限に達したJobをLM Chatで実行します。Slash CommandとLM Toolの両方から管理できます。
+  help: |-
+    Guildで`/cron add`からJobを作成し、`/cron test`で今すぐ実行、`/cron delete`で削除します。LM Chat内では許可されたCron Toolから同じGuildのJobを管理できます。Timezoneの既定値は`Asia/Tokyo`です。
+use:
+  - core.plugin.config.get
+  - core.storage.kv.get
+  - core.storage.kv.set
+  - core.storage.kv.compare-exchange
+  - core.discord.current-user.get
+  - core.discord.channel.get
+  - core.discord.message.list
+  - core.discord.message.send
+  - core.discord.interaction.defer
+  - core.discord.interaction.original.edit
+  - core.wasi.clocks.system-clock.now
+  - core.wasi.clocks.monotonic-clock.wait-for
+  - core.wasi.random.random.get-random-u64
+  - extension.lm.chat.session.create
+  - extension.lm.chat.session.run-turn
+  - extension.lm.chat.session.close
+provide:
+  - extension.lm.tool.list
+  - extension.lm.tool.invoke
+tools:
+  - cron-tool
+command:
+  description: Guild内の定期実行プロンプトを管理します。
+  groups:
+    - name: rate
+      description: Cron Rate状態を確認します。
+  subcommands:
+    - path: [add]
+      description: 現在のChannelに定期実行プロンプトを登録します。
+      arguments:
+        - name: schedule
+          description: "5-field cron expression (例: 0 9 * * MON-FRI)"
+          kind: text
+          required: true
+          autocomplete: true
+        - name: prompt
+          description: 実行時にLMへ渡す指示
+          kind: text
+          required: true
+    - path: [test]
+      description: 登録済みJobをただちに実行します。
+      arguments:
+        - name: id
+          description: Cron ID。省略時は現在のChannelに1件だけある場合に選びます。
+          kind: text
+          required: false
+          autocomplete: true
+    - path: [delete]
+      description: 登録済みJobを削除します。
+      arguments:
+        - name: id
+          description: 削除するCron ID
+          kind: text
+          required: true
+          autocomplete: true
+    - path: [rate, status]
+      description: このGuild共通のCron Rate状態を表示します。

@@ -1,0 +1,22 @@
+manifest_version: 1
+plugin:
+  id: lm-chat
+  version: "0.2.0"
+  name: Nelfie LM Chat
+  summary: Providerと許可済みToolを使う会話Sessionを他Pluginへ提供します。
+  description: |-
+    Guildで選択されたLM Providerと、許可されたLM Toolを組み合わせて会話Sessionを管理します。Chat Pluginなど、LMを利用するPlugin向けのサービスPluginです。
+  help: |-
+    利用者が直接呼ぶSlash Commandはありません。GuildでLM Providerを選び、必要なToolを許可したうえで、`chat`などのConsumer PluginからBindingとして使用します。
+use:
+  - core.wasi.clocks.monotonic-clock.now
+  - extension.lm.provider.list-models
+  - extension.lm.provider.generate
+  - extension.lm.tool.list
+  - extension.lm.tool.invoke
+provide:
+  - extension.lm.chat.session.create
+  - extension.lm.chat.session.fork
+  - extension.lm.chat.session.run-turn
+  - extension.lm.chat.session.cancel-turn
+  - extension.lm.chat.session.close

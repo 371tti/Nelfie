@@ -1,0 +1,17 @@
+manifest_version: 1
+plugin:
+  id: bot-health
+  version: "0.2.0"
+  name: Bot Health
+  summary: GuildのDiscord応答とPlugin稼働状態を確認します。
+  description: |-
+    Discord REST APIの応答を確認し、Guildに導入済みのPlugin数と有効状態を表示します。Plugin内部や外部サービスの健全性は判定しません。
+  help: |-
+    Guildで`/bot-health`を実行します。結果は実行者だけに表示されます。Discord RESTの応答とPlugin一覧を見て、Botの基本動作を確認してください。
+use:
+  - core.bot-control.guild.plugin.list
+  - core.discord.guild.get
+  - core.discord.interaction.defer
+  - core.discord.interaction.original.edit
+command:
+  description: Discord RESTとGuild内Pluginの有効状態を確認します。

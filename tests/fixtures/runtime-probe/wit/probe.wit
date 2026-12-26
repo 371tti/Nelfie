@@ -1,0 +1,10 @@
+package nelfie:runtime-probe;
+
+world probe {
+    import reply: async func(value: u32) -> u32;
+
+    export roundtrip: async func(value: u32) -> tuple<stream<u32>, future<bool>>;
+    export read-package: async func(name: string) -> result<list<u8>, string>;
+    export write-package: async func(name: string) -> result<_, string>;
+    export get-http: async func(authority: string) -> result<list<u8>, string>;
+}

@@ -1,0 +1,15 @@
+manifest_version: 1
+plugin:
+  id: status
+  version: "0.2.0"
+  name: Status
+  summary: BotのVersion、実行環境、User IDを表示します。
+  description: Nelfieのバージョンと実行環境を表示するstatusコマンドを提供します。
+  help: |-
+    Guildで`/status`を実行します。RuntimeのVersion・OS・ArchitectureとBot User IDを表示します。Guild内Pluginの稼働状態は`/plugin status`を使ってください。
+use:
+  - core.discord.current-user.get
+  - core.discord.interaction.respond
+  - core.runtime.info.get
+command:
+  description: Nelfieのバージョンと実行環境を表示します。

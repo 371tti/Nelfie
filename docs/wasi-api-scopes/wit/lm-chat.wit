@@ -1,0 +1,87 @@
+package nelfie:api@0.2.0;
+
+interface lm-chat-types {
+    use common.{call-error, channel-id};
+    use lm-types.{content, model-id, tool-id, tool-context, usage, finish-reason};
+
+    type session-id = string;
+    type turn-id = string;
+
+    variant tools {
+        disabled,
+        allow(list<tool-id>),
+        configured,
+    }
+
+    record session-options {
+        instruction: option<string>,
+        model: option<model-id>,
+        tools: tools,
+    }
+
+    variant fork-source {
+        session(session-id),
+        channel(channel-id),
+    }
+
+    record session {
+        id: session-id,
+        idle-ttl-ms: u64,
+    }
+
+    record turn-input {
+        parts: list<content>,
+        context: option<tool-context>,
+    }
+
+    variant chat-error {
+        call(call-error),
+        provider-unavailable,
+        provider-failed,
+        tool-failed(tool-id),
+    }
+
+    variant turn-event {
+        text-delta(string),
+        tool-started(tool-id),
+        tool-finished(tool-id),
+    }
+
+    record turn-result {
+        output: list<content>,
+        reason: finish-reason,
+        usage: option<usage>,
+    }
+
+    record turn {
+        id: turn-id,
+        events: stream<turn-event>,
+        done: future<result<turn-result, chat-error>>,
+    }
+}
+
+interface lm-chat-session {
+    use lm-chat-types.{session-options, fork-source, session-id, session, turn-id, turn-input, turn, chat-error};
+
+    /// scope = extension.lm.chat.session.create
+    create: async func(options: session-options) -> result<session, chat-error>;
+    /// scope = extension.lm.chat.session.fork
+    fork: async func(source: fork-source, options: session-options) -> result<session, chat-error>;
+    /// scope = extension.lm.chat.session.run-turn
+    run-turn: async func(session: session-id, input: turn-input) -> result<turn, chat-error>;
+    /// scope = extension.lm.chat.session.cancel-turn
+    cancel-turn: async func(session: session-id, turn: turn-id) -> result<bool, chat-error>;
+    /// scope = extension.lm.chat.session.close
+    close: async func(session: session-id) -> result<_, chat-error>;
+}
+
+interface lm-chat-session-service {
+    use common.{caller};
+    use lm-chat-types.{session-options, fork-source, session-id, session, turn-id, turn-input, turn, chat-error};
+
+    create: async func(requester: caller, options: session-options) -> result<session, chat-error>;
+    fork: async func(requester: caller, source: fork-source, options: session-options) -> result<session, chat-error>;
+    run-turn: async func(requester: caller, session: session-id, input: turn-input) -> result<turn, chat-error>;
+    cancel-turn: async func(requester: caller, session: session-id, turn: turn-id) -> result<bool, chat-error>;
+    close: async func(requester: caller, session: session-id) -> result<_, chat-error>;
+}

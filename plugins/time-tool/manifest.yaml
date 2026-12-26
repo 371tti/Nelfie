@@ -1,0 +1,18 @@
+manifest_version: 1
+plugin:
+  id: time-tool
+  version: "0.2.0"
+  name: Time Tool
+  summary: 現在時刻や対応国の代表TimezoneをLM Toolへ提供します。
+  description: |-
+    LMから現在のUnix時刻を取得し、ISO国コードに対応する代表Timezoneの現地時刻へ変換できます。
+  help: |-
+    Guild管理者が`current-time`または`get-location-time` Toolを許可するとLMから利用できます。`get-location-time`にはISO 3166-1 alpha-2の国コードを指定します。国の代表Timezoneを返すため都市別のTimezoneには対応しません。
+use:
+  - core.wasi.clocks.system-clock.now
+provide:
+  - extension.lm.tool.list
+  - extension.lm.tool.invoke
+tools:
+  - current-time
+  - get-location-time

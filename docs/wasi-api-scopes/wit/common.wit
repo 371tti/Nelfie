@@ -1,0 +1,58 @@
+package nelfie:api@0.2.0;
+
+interface common {
+    type guild-id = u64;
+    type channel-id = u64;
+    type message-id = u64;
+    type user-id = u64;
+    type role-id = u64;
+    type json = string;
+    type cursor = string;
+
+    record plugin-id {
+        id: string,
+        version: string,
+        wasm-sha256: string,
+    }
+
+    // These values are filled by the host on the service side.
+    record caller {
+        guild: guild-id,
+        plugin: plugin-id,
+        activation: u64,
+    }
+
+    enum call-error {
+        not-declared,
+        permission-denied,
+        not-found,
+        invalid-argument,
+        unavailable,
+        unsupported,
+        conflict,
+        busy,
+        limit-exceeded,
+        timeout,
+        cancelled,
+        invalid-result,
+        internal,
+    }
+
+    record binary {
+        mime: string,
+        length: option<u64>,
+        bytes: stream<u8>,
+        done: future<result<_, call-error>>,
+    }
+
+    record file {
+        name: string,
+        data: binary,
+    }
+}
+
+// Runtime entry point. Only Core calls this export.
+interface lifecycle {
+    use common.{call-error};
+    run: async func() -> result<_, call-error>;
+}

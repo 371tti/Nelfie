@@ -1,0 +1,63 @@
+manifest_version: 1
+plugin:
+  id: document-tools
+  version: "0.2.1"
+  name: Document Tools
+  summary: LaTeX数式やTypst文書を生成してDiscordへ投稿します。
+  description: |-
+    LaTeX数式をPNG画像にし、Typst文書をPDF・PNG・SVGへ変換します。描画はPluginから分離した制限付きRenderer Workerで行います。
+  help: |-
+    Guildで`/document-tools tex`または`/document-tools typst`を実行するか、Guild管理者が許可したLM Toolを使います。HTTP(S)接続先とGuild Scopeの承認後に利用できます。Renderer Workerが稼働している必要があります。
+http-origins:
+  - http://127.0.0.1:50022
+use:
+  - core.plugin.config.get
+  - core.wasi.clocks.monotonic-clock.now
+  - core.wasi.clocks.monotonic-clock.wait-until
+  - core.wasi.http.client.send
+  - core.wasi.http.types.*
+  - core.discord.interaction.defer
+  - core.discord.interaction.original.edit
+  - core.discord.interaction.followup.send
+  - core.discord.interaction.attachment.read
+  - core.discord.message.send
+provide:
+  - extension.lm.tool.list
+  - extension.lm.tool.invoke
+command:
+  description: TeX数式画像とTypst文書を生成します。
+  subcommands:
+    - path: [tex]
+      description: LaTeX数式をPNG画像として投稿します。
+      arguments:
+        - name: expression
+          description: レンダリングするLaTeX数式
+          kind: text
+          required: true
+    - path: [typst]
+      description: Typst文書をPDF・PNG・SVGとして生成します。
+      arguments:
+        - name: source
+          description: Typstソース（source_fileとどちらか一方）
+          kind: text
+          required: false
+        - name: source_file
+          description: .typファイル（sourceとどちらか一方）
+          kind: attachment
+          required: false
+        - name: asset
+          description: ソースから参照する素材ファイル
+          kind: attachment
+          required: false
+        - name: format
+          description: pdf、png、svg（省略時pdf）
+          kind: text
+          required: false
+          choices:
+            - {name: PDF, value: pdf}
+            - {name: PNG, value: png}
+            - {name: SVG, value: svg}
+tools:
+  - latex-expr-render
+  - typst-render
+  - typst-publish

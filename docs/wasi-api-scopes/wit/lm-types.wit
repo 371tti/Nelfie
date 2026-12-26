@@ -1,0 +1,166 @@
+package nelfie:api@0.2.0;
+
+interface lm-types {
+    use common.{call-error, binary, file, json, cursor, channel-id, message-id, user-id};
+
+    type model-id = string;
+
+    record tool-id {
+        plugin: string,
+        name: string,
+    }
+
+    record tool-definition {
+        id: tool-id,
+        description: string,
+        input-schema: json,
+        accepts-attachments: bool,
+    }
+
+    record tool-call {
+        id: string,
+        tool: tool-id,
+        arguments: json,
+    }
+
+    record tool-value {
+        body: json,
+        attachments: list<file>,
+    }
+
+    record tool-context {
+        channel: option<channel-id>,
+        message: option<message-id>,
+        user: option<user-id>,
+    }
+
+    record tool-output {
+        id: string,
+        value: tool-value,
+        failed: bool,
+    }
+
+    variant content {
+        text(string),
+        image(binary),
+        audio(binary),
+        video(binary),
+        file(file),
+    }
+
+    variant input-item {
+        instruction(string),
+        user(list<content>),
+        assistant(list<content>),
+        tool-call(tool-call),
+        tool-result(tool-output),
+    }
+
+    variant output-item {
+        message(list<content>),
+        tool-call(tool-call),
+    }
+
+    variant output-format {
+        text,
+        structured(json),
+    }
+
+    variant tool-choice {
+        disabled,
+        auto,
+        required,
+        named(tool-id),
+    }
+
+    record generation {
+        model: model-id,
+        input: list<input-item>,
+        max-output-tokens: option<u32>,
+        temperature: option<f32>,
+        format: output-format,
+        tools: list<tool-definition>,
+        choice: tool-choice,
+    }
+
+    enum task {
+        generate,
+        image-generate,
+    }
+
+    enum modality {
+        text,
+        image,
+        audio,
+        video,
+        file,
+    }
+
+    record capability {
+        task: task,
+        inputs: list<modality>,
+        outputs: list<modality>,
+        native-streaming: bool,
+        tools: bool,
+        structured-output: bool,
+        max-input-tokens: option<u32>,
+        max-output-tokens: option<u32>,
+    }
+
+    record model {
+        id: model-id,
+        name: string,
+        rate-cost: u64,
+        capabilities: list<capability>,
+    }
+
+    record model-page {
+        models: list<model>,
+        next: option<cursor>,
+    }
+
+    record usage {
+        input-tokens: option<u64>,
+        output-tokens: option<u64>,
+        cached-input-tokens: option<u64>,
+        reasoning-tokens: option<u64>,
+    }
+
+    enum finish-reason {
+        stop,
+        length,
+        tool-calls,
+        filtered,
+    }
+
+    record generation-result {
+        model: model-id,
+        output: list<output-item>,
+        reason: finish-reason,
+        usage: option<usage>,
+    }
+
+    variant generation-event {
+        text-delta(string),
+        tool-call(tool-call),
+        usage(usage),
+    }
+
+    variant provider-error {
+        call(call-error),
+        model-not-found,
+        capability-mismatch,
+        rate-limited(option<u64>),
+        upstream,
+    }
+
+    type generation-stream = tuple<stream<generation-event>, future<result<generation-result, provider-error>>>;
+
+    record image-request {
+        model: model-id,
+        prompt: string,
+        width: option<u32>,
+        height: option<u32>,
+    }
+
+}

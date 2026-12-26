@@ -1,0 +1,19 @@
+manifest_version: 1
+plugin:
+  id: attachment-tools
+  version: "0.2.0"
+  name: Attachment Tools
+  summary: 最近の添付を検索し、対応ファイルをLM入力へ渡します。
+  description: |-
+    Guild内の最近のメッセージから添付を一覧し、UTF-8テキストを読み取ります。対応するFile・画像は選択中Providerの入力へ追加できます。
+  help: |-
+    Guild管理者がこのPluginのLM Toolsを許可すると、LMから添付一覧とテキスト読取を使えます。File・画像の入力には対応Providerとモデルが必要です。1回の読取上限は16 MiBです。
+use:
+  - core.discord.message.get
+  - core.discord.message.list
+  - core.discord.attachment.read
+provide:
+  - extension.lm.tool.list
+  - extension.lm.tool.invoke
+tools:
+  - file

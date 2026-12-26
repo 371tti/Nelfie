@@ -1,0 +1,20 @@
+manifest_version: 1
+plugin:
+  id: modal-builder
+  version: "0.2.0"
+  name: Modal Builder
+  summary: LM Toolからボタンを投稿し、押下後に入力フォームを開きます。
+  description: |-
+    LM Toolで短命のボタン付き投稿を作成し、押した利用者に入力フォームを表示します。フォーム回答はPlugin内に保存せず、同じ投稿へのInteractionとしてLMへ渡します。
+  help: |-
+    Guild管理者が`modal-builder` Toolを許可します。LMはChannelとフォーム項目を指定してボタンを投稿します。利用者がボタンを押し、フォームを送信すると回答がLMへ届きます。
+use:
+  - core.discord.message.send
+  - core.discord.event.subscribe
+  - core.discord.interaction.modal.open
+  - core.discord.interaction.respond
+provide:
+  - extension.lm.tool.list
+  - extension.lm.tool.invoke
+tools:
+  - modal-builder

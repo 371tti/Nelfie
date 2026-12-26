@@ -1,0 +1,184 @@
+package nelfie:api@0.2.0;
+
+interface discord-guild {
+    use discord-types.{guild, discord-error};
+
+    /// scope = core.discord.guild.get
+    get: async func() -> result<guild, discord-error>;
+}
+
+interface discord-current-user {
+    use common.{user-id};
+    use discord-types.{discord-error};
+
+    /// scope = core.discord.current-user.get
+    get: async func() -> result<user-id, discord-error>;
+}
+
+interface discord-guild-channels {
+    use discord-types.{channel, discord-error};
+
+    /// scope = core.discord.guild.channels.list
+    %list: async func() -> result<list<channel>, discord-error>;
+}
+
+interface discord-channel {
+    use common.{channel-id};
+    use discord-types.{channel, discord-error};
+
+    /// scope = core.discord.channel.get
+    get: async func(id: channel-id) -> result<channel, discord-error>;
+}
+
+interface discord-typing {
+    use common.{channel-id};
+    use discord-types.{discord-error};
+
+    /// Triggers Discord's short-lived typing indicator for a visible Guild channel.
+    /// scope = core.discord.channel.typing
+    trigger: async func(channel: channel-id) -> result<_, discord-error>;
+}
+
+interface discord-message {
+    use common.{channel-id};
+    use discord-types.{message, message-ref, message-page, page-request, send-message, edit-message, discord-error};
+
+    /// scope = core.discord.message.get
+    get: async func(target: message-ref) -> result<message, discord-error>;
+    /// scope = core.discord.message.list
+    %list: async func(channel: channel-id, page: page-request) -> result<message-page, discord-error>;
+    /// scope = core.discord.message.send
+    send: async func(channel: channel-id, request: send-message) -> result<message, discord-error>;
+    /// scope = core.discord.message.edit
+    edit: async func(target: message-ref, patch: edit-message) -> result<message, discord-error>;
+    /// scope = core.discord.message.delete
+    delete: async func(target: message-ref) -> result<_, discord-error>;
+}
+
+interface discord-attachment {
+    use common.{binary};
+    use discord-types.{attachment-ref, discord-error};
+
+    /// scope = core.discord.attachment.read
+    read: async func(target: attachment-ref) -> result<binary, discord-error>;
+}
+
+interface discord-reaction {
+    use discord-types.{message-ref, emoji, discord-error};
+
+    /// scope = core.discord.reaction.add
+    add: async func(target: message-ref, emoji: emoji) -> result<_, discord-error>;
+    /// scope = core.discord.reaction.remove-own
+    remove-own: async func(target: message-ref, emoji: emoji) -> result<_, discord-error>;
+}
+
+interface discord-thread {
+    use common.{channel-id, message-id};
+    use discord-types.{thread-kind, channel, discord-error};
+
+    /// scope = core.discord.thread.create
+    create: async func(parent: channel-id, message: option<message-id>, name: string, kind: thread-kind) -> result<channel, discord-error>;
+}
+
+interface discord-user-profile {
+    use common.{user-id, binary};
+    use discord-types.{user-profile, profile-image-kind, discord-error};
+
+    /// scope = core.discord.user.profile.get
+    get: async func(id: user-id) -> result<user-profile, discord-error>;
+    /// scope = core.discord.user.profile.image.read
+    image-read: async func(id: user-id, kind: profile-image-kind) -> result<binary, discord-error>;
+}
+
+interface discord-member {
+    use common.{user-id, binary};
+    use discord-types.{member, member-profile-image-kind, discord-error};
+
+    /// scope = core.discord.member.get
+    get: async func(id: user-id) -> result<member, discord-error>;
+    /// scope = core.discord.member.profile.image.read
+    profile-image-read: async func(id: user-id, kind: member-profile-image-kind) -> result<binary, discord-error>;
+    /// scope = core.discord.member.kick
+    kick: async func(id: user-id, reason: option<string>) -> result<_, discord-error>;
+}
+
+interface discord-guild-member {
+    use discord-types.{member, discord-error};
+
+    /// scope = core.discord.guild.member.search
+    search: async func(query: string, limit: u16) -> result<list<member>, discord-error>;
+}
+
+interface discord-ban {
+    use common.{user-id};
+    use discord-types.{discord-error};
+
+    /// scope = core.discord.ban.create
+    create: async func(id: user-id, reason: option<string>, delete-history-seconds: u32) -> result<_, discord-error>;
+    /// scope = core.discord.ban.delete
+    delete: async func(id: user-id, reason: option<string>) -> result<_, discord-error>;
+}
+
+interface discord-event {
+    use discord-types.{event-filter, subscription, discord-error};
+
+    /// scope = core.discord.event.subscribe
+    subscribe: async func(filter: event-filter) -> result<subscription, discord-error>;
+}
+
+interface discord-voice {
+    use common.{channel-id, user-id};
+    use discord-types.{voice-connection, connection-id, voice-state, discord-error};
+
+    /// scope = core.discord.voice.join
+    join: async func(channel: channel-id) -> result<voice-connection, discord-error>;
+    /// scope = core.discord.voice.leave
+    leave: async func(id: connection-id) -> result<_, discord-error>;
+    /// scope = core.discord.voice.state.get
+    state-get: async func(id: user-id) -> result<voice-state, discord-error>;
+    /// scope = core.discord.voice.state.list
+    state-list: async func(channel: channel-id) -> result<list<voice-state>, discord-error>;
+}
+
+interface discord-voice-audio {
+    use discord-types.{connection-id, pcm-frame-i16, pcm-frame-f32, voice-input-i16, voice-input-f32, discord-error};
+
+    /// Recommended for sending: Songbird consumes interleaved f32 PCM directly.
+    /// scope = core.discord.voice.audio.send-f32
+    send-f32: async func(id: connection-id, samples: stream<pcm-frame-f32>) -> result<future<result<_, discord-error>>, discord-error>;
+    /// Optional i16 send form; Core converts each frame for Songbird.
+    /// scope = core.discord.voice.audio.send-i16
+    send-i16: async func(id: connection-id, samples: stream<pcm-frame-i16>) -> result<future<result<_, discord-error>>, discord-error>;
+    /// Recommended for receiving: matches Songbird's decoded i16 samples without conversion.
+    /// scope = core.discord.voice.audio.receive-i16
+    receive-i16: async func(id: connection-id) -> result<voice-input-i16, discord-error>;
+    /// Optional f32 receive form; Core normalizes Songbird's decoded i16 samples.
+    /// scope = core.discord.voice.audio.receive-f32
+    receive-f32: async func(id: connection-id) -> result<voice-input-f32, discord-error>;
+}
+
+interface discord-interaction {
+    use discord-types.{interaction-id, message, modal, draft, edit-message, discord-error};
+
+    /// scope = core.discord.interaction.respond
+    respond: async func(id: interaction-id, response: draft, ephemeral: bool) -> result<_, discord-error>;
+    /// scope = core.discord.interaction.defer
+    defer: async func(id: interaction-id, ephemeral: bool) -> result<_, discord-error>;
+    /// scope = core.discord.interaction.update
+    update: async func(id: interaction-id, patch: edit-message) -> result<_, discord-error>;
+    /// scope = core.discord.interaction.modal.open
+    modal-open: async func(id: interaction-id, form: modal) -> result<_, discord-error>;
+    /// scope = core.discord.interaction.original.edit
+    original-edit: async func(id: interaction-id, patch: edit-message) -> result<message, discord-error>;
+    /// scope = core.discord.interaction.followup.send
+    followup-send: async func(id: interaction-id, response: draft, ephemeral: bool) -> result<message, discord-error>;
+}
+
+interface discord-interaction-attachment {
+    use common.{binary};
+    use discord-types.{discord-error, interaction-id, snowflake};
+
+    /// scope = core.discord.interaction.attachment.read
+    read: async func(id: interaction-id, attachment: snowflake) -> result<binary, discord-error>;
+}
+

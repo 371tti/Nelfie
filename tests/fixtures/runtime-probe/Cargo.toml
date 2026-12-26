@@ -1,0 +1,152 @@
+[package]
+name = "nelfie-runtime-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+futures-util = "0.3"
+nelfie-plugin-sdk = { path = "../../../tools/plugin-sdk", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasip3 = "=0.9.0"
+wit-bindgen = { version = "=0.62.0", features = ["async-spawn"] }
+
+[[example]]
+name = "config_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "provider_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "chat_session_provider_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "chat_session_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "chat_builtin_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "lm_tool_path_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "openai_provider_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "time_tool_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "attachment_tool_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_tools_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_tools_profile_fallback_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_reply_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "modal_builder_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "voice_channel_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "document_tools_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "platform_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "wasi_core_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "package_fs_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "http_core_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "exit_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "wasi_revoke_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_read_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_interaction_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_interaction_owner_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_format_provider_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_format_consumer_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_command_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_event_lm_chat_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_voice_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "http_voice_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "runtime_limits_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_stage7_live_probe"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "discord_stage9_live_probe"
+crate-type = ["cdylib"]

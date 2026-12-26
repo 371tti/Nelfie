@@ -1,0 +1,15 @@
+manifest_version: 1
+plugin:
+  id: ping
+  version: "0.2.0"
+  name: Ping
+  summary: Discord APIの応答時間を測定します。
+  description: Discord応答時間を測定する ping コマンドを提供します。
+  help: |-
+    Guildで`/ping`を実行します。Discord APIへの応答時間を表示します。Runtime情報や外部サービスの監視は`/status`、`/bot-health`を参照してください。
+use:
+  - core.discord.interaction.respond
+  - core.discord.interaction.original.edit
+  - core.wasi.clocks.monotonic-clock.now
+command:
+  description: Discordへの応答時間を測定します。

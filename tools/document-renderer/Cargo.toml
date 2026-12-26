@@ -1,0 +1,36 @@
+[package]
+name = "nelfie-document-renderer"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.97"
+
+[dependencies]
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flate2 = "1"
+getrandom = "0.3"
+ratex-layout = "=0.1.10"
+ratex-parser = "=0.1.10"
+ratex-svg = "=0.1.10"
+ratex-types = "=0.1.10"
+reqwest = { version = "=0.13.2", default-features = false, features = ["blocking", "json", "rustls"] }
+resvg = "=0.47.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = "0.4"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = "0.7"
+typst = "=0.15.1"
+typst-assets = "=0.15.1"
+typst-layout = "=0.15.1"
+typst-pdf = "=0.15.1"
+typst-svg = "=0.15.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }

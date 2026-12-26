@@ -1,0 +1,163 @@
+manifest_version: 1
+plugin:
+  id: voice-channel
+  version: "0.3.7"
+  name: Voice Channel
+  summary: VOICEVOXでVC読み上げ、自動読上げ、話者と辞書を管理します。
+  description: |-
+    VOICEVOX互換HTTP Engineで音声を合成し、Guild Voice Channelへ送信します。VC接続、手動・自動読上げ、参加者案内、話者・辞書設定、無人時退出を提供します。
+  help: |-
+    GuildでVoice Channelに参加し、読み上げたいText Channelから`/voice-channel join`を実行してください。既定で自動読上げを有効にし、そのText Channelの投稿を投稿者ごとの話者・速度・音高・Pan設定に従って読み上げます。自動読上げにはDiscord ApplicationのMessage Content Intentが必要です。BotにADMINISTRATORがない場合は接続先ChannelでBot RoleとPlugin専用Roleの両方にVIEW_CHANNEL、CONNECT、SPEAKを許可してください。Bot管理者かつGuild Administratorは`/plugin settings voice-channel`でPlugin専用Role権限を設定できます。Guild内のVoice Stateを取得できない場合と、接続先ChannelのGuild・権限に問題がある場合は別々に案内します。接続自体は話者設定に依存しません。`say`で読み上げ、`/voice-channel styles`で候補一覧を見て、`speaker`で話者とStyleを選べます。話者・Styleは候補から選択でき、Style IDの直接入力にも対応します。Engineが保存済みUser Styleを受け付けない場合はGuild既定Styleへ戻します。`leave`で退出します。設定がなければ`http://127.0.0.1:50021`と話者Style ID `2`を使います。HTTP(S)接続先はBot管理者、Voice ScopeはGuild管理者が承認してください。
+http-origins:
+  - http://127.0.0.1:50021
+use:
+  - core.plugin.config.get
+  - core.storage.kv.get
+  - core.storage.kv.set
+  - core.storage.kv.compare-exchange
+  - core.storage.kv.delete
+  - core.discord.current-user.get
+  - core.discord.event.subscribe
+  - core.discord.message.get
+  - core.discord.message.send
+  - core.discord.interaction.defer
+  - core.discord.interaction.original.edit
+  - core.discord.interaction.update
+  - core.discord.voice.state.get
+  - core.discord.voice.state.list
+  - core.wasi.http.client.send
+  - core.wasi.http.types.*
+  - core.discord.voice.join
+  - core.discord.voice.audio.send-f32
+  - core.discord.voice.leave
+  - core.wasi.clocks.monotonic-clock.wait-for
+provide:
+  - extension.lm.tool.list
+  - extension.lm.tool.invoke
+command:
+  description: VC接続、読み上げ、話者、辞書、自動読上げを管理します。
+  subcommands:
+    - path: [join]
+      description: 参加中のVCへ接続します。
+      arguments:
+        - name: auto_read
+          description: このText Channelの自動読上げを有効にします（既定true）。
+          kind: boolean
+          required: false
+    - path: [leave]
+      description: VCから切断します。
+    - path: [say]
+      description: テキストを現在のVCで読み上げます。
+      arguments:
+        - name: text
+          description: 読み上げるテキスト
+          kind: text
+          required: true
+    - path: [download]
+      description: 現在の話者設定でWAVを生成します。
+      arguments:
+        - name: text
+          description: 合成するテキスト
+          kind: text
+          required: true
+    - path: [config]
+      description: Text Channelの読上げ設定を確認・変更します。
+      arguments:
+        - name: system_read
+          description: システム告知を読み上げます。
+          kind: boolean
+          required: false
+        - name: auto_read
+          description: このText Channelの自動読上げを有効にします。
+          kind: boolean
+          required: false
+        - name: parallel_count
+          description: 同時読み上げ数（1〜4）。
+          kind: integer
+          required: false
+          choices:
+            - {name: "1", value: 1}
+            - {name: "2", value: 2}
+            - {name: "3", value: 3}
+            - {name: "4", value: 4}
+    - path: [autoread]
+      description: このText Channelの自動読上げを切り替えます。
+      arguments:
+        - name: enabled
+          description: 自動読上げを有効にするか
+          kind: boolean
+          required: true
+    - path: [dict]
+      description: このText Channel専用の読み辞書へ単語を登録します。
+      arguments:
+        - name: source
+          description: 置換前の文字列
+          kind: text
+          required: true
+        - name: target
+          description: 読み上げる文字列
+          kind: text
+          required: true
+    - path: [dict-list]
+      description: このText Channel専用の読み辞書をページ表示します。
+    - path: [dict-delete]
+      description: このText Channel専用の読み辞書から単語を削除します。
+      arguments:
+        - name: source
+          description: 削除する置換前の文字列
+          kind: text
+          required: true
+          autocomplete: true
+    - path: [dict-user]
+      description: 自分用の読み辞書へ単語を登録します。
+      arguments:
+        - name: source
+          description: 置換前の文字列
+          kind: text
+          required: true
+        - name: target
+          description: 読み上げる文字列
+          kind: text
+          required: true
+    - path: [dict-user-list]
+      description: 自分用の読み辞書をページ表示します。
+    - path: [dict-user-delete]
+      description: 自分用の読み辞書から単語を削除します。
+      arguments:
+        - name: source
+          description: 削除する置換前の文字列
+          kind: text
+          required: true
+          autocomplete: true
+    - path: [styles]
+      description: Engineで利用可能な話者名とStyle IDを一覧表示します。
+    - path: [speaker]
+      description: 自分の話者・話速・音高・左右Panを設定します。
+      arguments:
+        - name: speaker
+          description: 候補から選ぶVOICEVOX話者名
+          kind: text
+          required: true
+          autocomplete: true
+        - name: style
+          description: 候補から選ぶStyle名またはStyle ID
+          kind: text
+          required: true
+          autocomplete: true
+        - name: speed
+          description: 話速（0.5〜2.0）
+          kind: number
+          required: false
+        - name: pitch
+          description: 音高（-1.0〜1.0）
+          kind: number
+          required: false
+        - name: pan
+          description: 左右Pan（-1.0〜1.0）
+          kind: number
+          required: false
+    - path: [status]
+      description: VC接続・現在の話者・読上げ設定を表示します。
+tools:
+  - speak
+  - voicevox

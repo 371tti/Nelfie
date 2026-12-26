@@ -1,0 +1,23 @@
+manifest_version: 1
+plugin:
+  id: openai-provider
+  version: "0.2.1"
+  name: OpenAI Provider
+  summary: OpenAI互換APIのText・ImageモデルをLM Providerとして提供します。
+  description: |-
+    OpenAI Responses APIによる会話・Tool実行と、Images APIによる画像生成をLM Provider APIとして提供します。API KeyはPlugin専用のSecretファイルから読み取ります。
+  help: |-
+    Guild設定でBase URLと利用モデルを登録し、Bot管理者がAPI KeyをPlugin ZIPの`files/secrets/openai_api_key`へ含めます。Base URLのHTTP(S)接続先はManifestに宣言された値に限られます。GuildでこのPluginをLM Providerとして選ぶと、`chat`などから利用できます。HTTP(S)接続先のBot承認が必要です。
+http-origins:
+  - https://api.openai.com
+use:
+  - core.wasi.filesystem.preopens.get-directories
+  - core.wasi.filesystem.types.descriptor.open-at
+  - core.wasi.filesystem.types.descriptor.read-via-stream
+  - core.plugin.config.get
+  - core.wasi.http.client.send
+  - core.wasi.http.types.*
+provide:
+  - extension.lm.provider.list-models
+  - extension.lm.provider.generate
+  - extension.lm.provider.image.generate

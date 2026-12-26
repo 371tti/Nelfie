@@ -1,0 +1,15 @@
+[package]
+name = "nelfie-lm-chat"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+futures-channel = "0.3"
+futures-util = "0.3"
+nelfie-plugin-sdk = { path = "../../tools/plugin-sdk", default-features = false }
+wasip3 = "=0.9.0"
+wit-bindgen = { version = "=0.62.0", features = ["async-spawn", "inter-task-wakeup"] }

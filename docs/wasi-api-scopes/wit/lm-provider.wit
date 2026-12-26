@@ -1,0 +1,24 @@
+package nelfie:api@0.2.0;
+
+interface lm-provider-catalog {
+    use common.{cursor};
+    use lm-types.{model-page, provider-error};
+
+    /// scope = extension.lm.provider.list-models
+    list-models: async func(after: option<cursor>, limit: u16) -> result<model-page, provider-error>;
+}
+
+interface lm-provider-generation {
+    use lm-types.{generation, generation-stream, provider-error};
+
+    /// scope = extension.lm.provider.generate
+    generate: async func(request: generation) -> result<generation-stream, provider-error>;
+}
+
+interface lm-provider-image-generate {
+    use common.{binary};
+    use lm-types.{image-request, provider-error};
+
+    /// scope = extension.lm.provider.image.generate
+    generate: async func(request: image-request) -> result<binary, provider-error>;
+}
