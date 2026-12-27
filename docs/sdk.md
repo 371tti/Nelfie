@@ -117,6 +117,12 @@ cargo plugin run --package dist/my-hello-0.1.0.zip /hello say name:そら
 
 メンションの処理中に入力中表示を出すには `#[command(typing, uses = "discord.mentions")]` を指定します。
 
+### 会話の画像と進捗
+
+- `uses = "discord.context"` を宣言すると `ctx.json("discord.context", &serde_json::json!({}))` で一度だけ発言者・返信元などの情報（`metadata` 文字列）と添付画像の参照（`images` 配列）を取得できます。添付だけの投稿では `ctx.message` の本文が空になることがあります。
+- API が返した `ApiOutput::Attachment(file)` は `ctx.image_ref(&file)?` で同じ会話内の画像参照にできます。プレビューできない場合は `None` です。Discord へ送る先頭の添付には `ctx.caption(&file, "完成した図です")?` で本文を付けられます。
+- `uses = "discord.progress"` を宣言すると `ctx.progress("図を作成しています…")?` で処理中の返信を更新できます。最大 4 回、各 200 文字です。公開範囲は変わりません。進捗の送信が追いつかない場合は最終結果を優先します。
+
 ### 設定フォーム
 
 プラグイン直下に [config.yaml](../plugins/hello/config.yaml) を置きます。ブロック形式のマップと固定長リストを扱い、入れ子のキーは `services.0.name` のように参照します。キーの直前に説明や制約を書きます。

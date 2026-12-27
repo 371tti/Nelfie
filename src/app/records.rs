@@ -146,10 +146,11 @@ impl App {
             .saved;
         let data = &mut saved.records;
         ensure!(
-            snapshot
-                .shared
-                .as_ref()
-                .is_none_or(|old| old.as_ref() == data.channels.get(&channel))
+            (matches!(output, Output::SavePersonal(..))
+                || snapshot
+                    .shared
+                    .as_ref()
+                    .is_none_or(|old| old.as_ref() == data.channels.get(&channel)))
                 && snapshot
                     .personal
                     .as_ref()
@@ -209,7 +210,7 @@ impl App {
         guild: u64,
         channel: u64,
         author: u64,
-        text: String,
+        turn: super::Turn,
         typing: impl Future<Output = ()>,
     ) -> Result<Option<Reply>> {
         let mut call = {
@@ -233,9 +234,10 @@ impl App {
         };
         call.channel = Some(channel);
         let input = Input {
-            message: Some(text),
+            message: Some(turn.text.clone()),
             ..Default::default()
         };
+        call.turn = Some(std::sync::Arc::new(turn));
         let show_typing = call.command.uses.iter().any(|s| s == policy::TYPING);
         let actor = Actor::Discord(author);
         let run = self.execute(

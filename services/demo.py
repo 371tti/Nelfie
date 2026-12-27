@@ -64,9 +64,9 @@ def exercise(login, output, check):
         post("/plugins/openai-provider/settings",
              values={"api_key": "test-only-secret", "models": "example-small, example-medium"}).close()
         post("/plugins/openai-provider/enable").close()
-        install_chat_package("chat", ["discord.mentions", "discord.typing", "api.optional", "storage.personal", "storage.channel", "user.settings",
-                                      "openai-provider/text@2.models", "openai-provider/text@2.generate"],
-                             {"openai-provider/text@2": "openai-provider"})
+        install_chat_package("chat", ["discord.mentions", "discord.context", "discord.progress", "discord.typing", "api.optional", "storage.personal", "storage.channel", "user.settings",
+                                      "openai-provider/text@3.models", "openai-provider/text@3.generate"],
+                             {"openai-provider/text@3": "openai-provider"})
         post("/plugins/chat/enable").close()
         tools = {"typst/document@1.render", "tex/math@1.render", "dice/random@1.roll", "dice/random@1.roll-many", "time-tool/time@1.current-time",
                  "voice-channel/voice@1.speakers", "voicevox/speech@1.synthesize"}

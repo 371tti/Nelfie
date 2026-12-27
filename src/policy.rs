@@ -20,6 +20,8 @@ pub const OPTIONAL_API: &str = "api.optional";
 pub const TYPING: &str = "discord.typing";
 pub const PERSONAL: &str = "storage.personal";
 pub const CHANNEL: &str = "storage.channel";
+pub const CONTEXT: &str = "discord.context";
+pub const PROGRESS: &str = "discord.progress";
 pub const MENTIONS: &str = "discord.mentions";
 pub const RESPONSES: &str = "http.openai.responses";
 pub const VOICE: &str = "discord.voice";
@@ -29,7 +31,7 @@ pub const SETTINGS: &str = "user.settings";
 pub fn builtin(id: &str) -> bool {
     matches!(
         id,
-        VOICE | READ | SETTINGS | PERSONAL | CHANNEL | MENTIONS | TYPING
+        VOICE | READ | SETTINGS | PERSONAL | CHANNEL | MENTIONS | TYPING | CONTEXT | PROGRESS
     )
 }
 
@@ -72,7 +74,7 @@ pub fn permissions(manifest: &Manifest) -> Permissions {
         .into_iter()
         .map(|id| {
             let level = match id.as_str() {
-                TYPING | "discord.buttons" | "discord.forms" => 1,
+                TYPING | PROGRESS | "discord.buttons" | "discord.forms" => 1,
                 SETTINGS | PERSONAL | CHANNEL | OPTIONAL_API => 2,
                 name if name.contains('/') => 2,
                 _ => 3,

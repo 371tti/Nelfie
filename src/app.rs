@@ -2,7 +2,9 @@ mod calls;
 mod dependencies;
 mod records;
 mod responses;
+mod turn;
 pub use calls::Access;
+pub(crate) use turn::Turn;
 mod interaction;
 #[cfg(test)]
 mod testing;
@@ -313,6 +315,7 @@ pub enum Origin<'a> {
 
 // Copy only what the invocation needs while holding the Guild lock.
 struct Invocation {
+    turn: Option<Arc<Turn>>,
     slots: Arc<Semaphore>,
     files: Arc<Semaphore>,
     changed: watch::Receiver<()>,
@@ -328,6 +331,7 @@ struct Invocation {
 impl Invocation {
     fn new(plugin: &Installed, command: Command, state: String) -> Self {
         Self {
+            turn: None,
             slots: plugin.slots.clone(),
             files: plugin.files.clone(),
             changed: plugin.changed.subscribe(),
@@ -357,6 +361,8 @@ struct Core {
     host: HostPolicy,
     slots: Semaphore,
     external: Semaphore,
+    conversations: turn::Conversations,
+    images: turn::Images,
     responses: responses::Responses,
     voice: std::sync::OnceLock<voice::Hub>,
 }
@@ -393,6 +399,8 @@ impl App {
             host,
             slots: Semaphore::new(16),
             external: Semaphore::new(6),
+            conversations: Default::default(),
+            images: Default::default(),
             responses: responses::Responses::new()?,
             voice: Default::default(),
             storage: Storage::open(data)?,
@@ -916,7 +924,19 @@ impl App {
         command: &str,
         args: Values,
     ) -> Result<Reply> {
-        let (call, actor, ms, max_file) = self.command(guild, origin, command)?;
+        self.run_turn(guild, origin, command, args, None).await
+    }
+
+    pub(crate) async fn run_turn(
+        &self,
+        guild: u64,
+        origin: Origin<'_>,
+        command: &str,
+        args: Values,
+        turn: Option<Turn>,
+    ) -> Result<Reply> {
+        let (mut call, actor, ms, max_file) = self.command(guild, origin, command)?;
+        call.turn = turn.map(Arc::new);
         self.invoke(guild, call, actor, args, ms, max_file).await
     }
 
@@ -960,6 +980,13 @@ impl App {
         destination: Destination,
     ) -> Result<Output> {
         let id = &call.package.manifest.id;
+        let conversation =
+            input.focused.is_none() && call.command.uses.iter().any(|id| id == policy::CONTEXT);
+        let _turn = if conversation {
+            Some(self.0.conversations.enter(self, guild, call, actor).await?)
+        } else {
+            None
+        };
         let _permits = self.admit(guild, &call.slots, &call.command.uses)?;
         let access = Access::new(
             self,
@@ -973,7 +1000,13 @@ impl App {
         input.state = std::mem::take(&mut call.state);
         input.can_manage = call.can_manage;
         let snapshot = self.read_records(guild, call, actor, &mut input)?;
-        let seconds = if input.focused.is_some() { 2 } else { 40 };
+        let seconds = if input.focused.is_some() {
+            2
+        } else if conversation {
+            180
+        } else {
+            40
+        };
         let run = self
             .0
             .runtime

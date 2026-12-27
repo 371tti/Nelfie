@@ -123,7 +123,7 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
     install(
         &app,
         &artifact("chat")?,
-        [("openai-provider/text@2".into(), "openai-provider".into())].into(),
+        [("openai-provider/text@3".into(), "openai-provider".into())].into(),
     )?;
     change("chat", Change::Enable)?;
     assert!(!serde_json::to_string(&app.view(42)?)?.contains("test-only-secret"));
@@ -209,6 +209,28 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
             .await?
             .contains("0 往復")
     );
+    // A second request in this channel must wait for the preceding exchange.
+    // A private conversation in the same channel must still make progress.
+    let busy = app.clone();
+    let first =
+        tokio::spawn(async move { busy.mention(42, 10, 6, "wait".into(), pending()).await });
+    requests.recv().await.unwrap();
+    let busy = app.clone();
+    let queued =
+        tokio::spawn(async move { busy.mention(42, 10, 7, "queued".into(), pending()).await });
+    assert_eq!(
+        run(&app, 8, 10, "chat ask", &[("message", "parallel")]).await?,
+        "応答 parallel"
+    );
+    assert_eq!(requests.try_recv()?["input"][0]["content"], "parallel");
+    assert!(!queued.is_finished());
+    release.notify_one();
+    first.await??;
+    queued.await??;
+    let req = requests.try_recv()?;
+    assert_eq!(req["input"][1]["content"], "応答 wait");
+    assert_eq!(req["input"][2]["content"], "queued");
+    run(&app, 1, 10, "chat clear", &[]).await?;
     run(&app, 1, 10, "chat disable", &[]).await?;
     assert!(
         app.mention(42, 10, 1, "skip".into(), pending())
@@ -322,7 +344,7 @@ fn install_chat(app: &App) -> Result<()> {
     install(
         app,
         &artifact("chat")?,
-        [("openai-provider/text@2".into(), "openai-provider".into())].into(),
+        [("openai-provider/text@3".into(), "openai-provider".into())].into(),
     )?;
     change(
         "chat",
@@ -641,7 +663,9 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
             let tx=tx.clone();
             async move {
                 tx.send((headers["x-nelfie-plugin"].clone(),input)).unwrap();
-                ([("content-type","image/png")],b"test-image")
+                use base64::Engine;
+                let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+                ([("content-type","image/png")],png)
             }
         }))
         .route("/v1/responses",post(|Json(body):Json<Value>| async move {
@@ -688,9 +712,21 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                         assert!(times["Asia/Tokyo"].as_str().unwrap().ends_with("+09:00"));
                         assert!(times["UTC"].as_str().unwrap().ends_with("+00:00"));
                         vec![
+                            json!({"type":"reasoning","encrypted_content":"x".repeat(12000)}),
                             call("typst_document_1_render","first",json!({"source":"$x^2$","format":"png"})),
                             call("typst_document_1_render","second",json!({"source":format!("Rolled {roll}")}))
                         ]
+                    }
+                    "second" => {
+                        for result in &input[input.len()-2..] {
+                            assert_eq!(result["output"][1]["type"],"input_image");
+                            assert!(result["output"][1]["image_url"].as_str().unwrap().starts_with("data:image/png;base64,iVBOR"));
+                        }
+                        vec![call("typst_document_1_render","corrected",json!({"source":"$x^3$"}))]
+                    }
+                    "corrected" => {
+                        assert_eq!(last["output"][1]["type"],"input_image");
+                        return text("修正した図です");
                     }
                     _ => panic!("unexpected continuation")
                 }
@@ -717,11 +753,13 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                         call("time-tool_time_1_current-time","now",json!({"timezones":["Asia/Tokyo","UTC"]}))
                     ],
                     "edit" => {
-                        assert_eq!(input.len(),3);
+                        assert_eq!(input.len(),4);
+                        assert_eq!(input[2]["content"][1]["type"], "input_image");
+                        assert!(input[2]["content"][1]["image_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
                         assert_eq!(input[1]["role"],"assistant");
                         let source=input[1]["content"].as_str().unwrap();
                         assert!(source.contains("typst/document@1.render"));
-                        assert!(source.contains("$x^2$") && source.contains("Rolled "));
+                        assert!(source.contains("$x^3$") && !source.contains("Rolled ") && source.contains("修正した図です"));
                         assert!(!source.contains("function_call") && !source.contains("test-image"));
                         return text("editable");
                     }
@@ -786,18 +824,28 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
     let message = error.downcast::<crate::services::UserError>()?.0;
     assert!(message.contains("出力上限") && !message.contains("sensitive"));
     assert!(calls.is_empty());
-    let Some(Reply::Attachments(files)) = app.mention(42, 10, 1, "chain".into(), pending()).await?
-    else {
+    let (tx, mut progress) = mpsc::channel(4);
+    let turn = crate::app::Turn {
+        progress: Some(tx),
+        .."chain".into()
+    };
+    let Some(Reply::Attachments(files)) = app.mention(42, 10, 1, turn, pending()).await? else {
         panic!()
     };
-    assert_eq!(files.len(), 2);
-    assert!(files.iter().all(|file| file.bytes == b"test-image"));
+    assert!(progress.try_recv()?.contains("実行"));
+    assert!(progress.try_recv()?.contains("作成"));
+    assert!(progress.try_recv()?.contains("画像を確認"));
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].caption.as_deref(), Some("修正した図です"));
+    assert!(files[0].bytes.starts_with(b"\x89PNG"));
+    assert!(!String::from_utf8(app.0.storage.read(42)?.unwrap())?.contains("iVBOR"));
     let (provider, input) = calls.try_recv()?;
     assert_eq!(provider, "typst");
     assert_eq!(input, json!({"source":"$x^2$"}));
     let (provider, input) = calls.try_recv()?;
     assert_eq!(provider, "typst");
     assert!(input["source"].as_str().unwrap().starts_with("Rolled "));
+    assert_eq!(calls.try_recv()?.1, json!({"source":"$x^3$"}));
     assert!(
         matches!(app.mention(42,10,2,"edit".into(),pending()).await?,
         Some(Reply::Text(text)) if text=="editable")

@@ -29,20 +29,34 @@ pub fn generate(
     ctx: &Context,
     mut request: Value,
     mut learner: Option<Learner<'_>>,
-) -> Result<(String, SavedReply), String> {
+) -> Result<(String, SavedReply, Vec<String>), String> {
+    let mut files = Vec::new();
+    let mut sources = Vec::new();
+    let mut images = Vec::new();
     let mut remaining = 8;
+    let mut reports = 0;
     for round in 0..=4 {
         if round == 4 || remaining == 0 {
             request["tools"] = json!([]);
         }
-        let generation: Generation = ctx.json("openai-provider/text@2.generate", &request)?;
+        let generation: Generation = ctx.json("openai-provider/text@3.generate", &request)?;
         match generation {
             Generation::Text { text } => {
                 if request["require_tool"] == true {
                     return Err("指定したツールが実行されませんでした。".into());
                 }
                 let text = fit(text.trim());
-                return Ok((text.clone(), SavedReply::Text(text)));
+                let Some(first) = files.first() else {
+                    return Ok((text.clone(), SavedReply::Text(text), vec![]));
+                };
+                ctx.caption(first, &text)?;
+                let mut history = text;
+                let source = Value::Array(sources).to_string();
+                if source.len() <= 12 * 1024 {
+                    history.push_str("\n添付を生成したときの入力（編集用の参考資料）\n");
+                    history.push_str(&source);
+                }
+                return Ok((history, SavedReply::Attachments(files), images));
             }
             Generation::Tools {
                 calls,
@@ -60,8 +74,26 @@ pub fn generate(
                 }
                 remaining -= calls.len();
                 let mut results = Vec::new();
-                let mut files = Vec::new();
-                let mut attachments = Vec::new();
+                let rendering = calls.iter().any(|c| {
+                    offered
+                        .iter()
+                        .any(|t| t["name"] == c.name && t["output"] == "file")
+                });
+                if rendering {
+                    // Release the preceding draft before asking the host for new file slots.
+                    files.clear();
+                    images.clear();
+                    sources.clear();
+                }
+                if reports < 4 && calls.iter().any(|c| c.name != REMEMBER) {
+                    reports += 1;
+                    ctx.progress(match (round, rendering) {
+                        (0, true) => "成果物を作成しています…",
+                        (_, true) => "結果を確認し、成果物を作成しています…",
+                        (0, false) => "ツールを実行しています…",
+                        _ => "結果を確認し、追加の処理をしています…",
+                    })?;
+                }
                 for Call {
                     id,
                     name,
@@ -82,8 +114,15 @@ pub fn generate(
                     }
                     let output = match ctx.call(&name, &arguments) {
                         Ok(ApiOutput::Attachment(file)) => {
+                            let mut result = json!({"id":id, "output":"ファイルを作成しました。プレビューはありません。"});
+                            if let Some(image) = ctx.image_ref(&file)? {
+                                result["output"] = json!("生成画像を確認してください。");
+                                result["image"] = json!(image);
+                                images.push(image);
+                            }
+                            results.push(result);
                             files.push(file);
-                            attachments.push(json!({"name":name, "arguments":arguments}));
+                            sources.push(json!({"name":name, "arguments":arguments}));
                             continue;
                         }
                         Ok(ApiOutput::Json(data)) if data.len() <= 8192 => {
@@ -97,18 +136,9 @@ pub fn generate(
                     };
                     results.push(json!({"id":id,"output":output}));
                 }
-                if !files.is_empty() {
-                    // Preserve editable inputs, never file handles or provider continuations.
-                    let mut description = format!(
-                        "添付を生成したときの入力（編集用の参考資料）\n{}",
-                        Value::Array(attachments)
-                    );
-                    if description.len() > 12 * 1024 {
-                        description =
-                            "ファイルを添付しました。元の入力は保存上限を超えたため省略しました。"
-                                .into();
-                    }
-                    return Ok((description, SavedReply::Attachments(files)));
+                if reports < 4 && rendering && !images.is_empty() {
+                    ctx.progress("生成した画像を確認しています…")?;
+                    reports += 1;
                 }
                 // Tool results cannot request a persistent memory update.
                 request["tools"]
@@ -124,7 +154,7 @@ pub fn generate(
 }
 
 pub fn models(ctx: &Context) -> Result<Vec<String>, String> {
-    ctx.json("openai-provider/text@2.models", &json!({}))
+    ctx.json("openai-provider/text@3.models", &json!({}))
 }
 
 pub fn summarize(
@@ -144,7 +174,7 @@ pub fn summarize(
         "コード全文、個人情報、秘密情報は含めず、元の言語で要約本文だけを返してください。"
     );
     let result: Generation = ctx.json(
-        "openai-provider/text@2.generate",
+        "openai-provider/text@3.generate",
         &json!({
             "model": model,
             "instructions": instructions,

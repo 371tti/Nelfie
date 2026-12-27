@@ -17,6 +17,9 @@ interface interactions {
 interface services {
     // Only the invocation that received a file can attach it.
     resource file;
+    // Image references never expose bytes or Discord download URLs to Wasm.
+    image-ref: func(value: borrow<file>) -> result<option<string>, string>;
+    caption: func(value: borrow<file>, text: string) -> result<_, string>;
     variant output {
         json(string),
         attachment(file),

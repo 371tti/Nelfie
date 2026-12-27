@@ -4,6 +4,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 #[derive(Default, Deserialize, Serialize)]
+struct Images {
+    user: Vec<String>,
+    generated: Vec<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
 pub struct History {
     pub provider: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -11,6 +17,8 @@ pub struct History {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub summary: String,
     pub turns: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    images: std::collections::BTreeMap<usize, Images>,
     #[serde(skip)]
     pub limit: usize,
 }
@@ -40,7 +48,7 @@ impl History {
         } else {
             std::mem::take(&mut channel.history)
         };
-        let provider = ctx.provider_id("openai-provider/text@2")?;
+        let provider = ctx.provider_id("openai-provider/text@3")?;
         if history.provider != provider {
             history = Self {
                 provider,
@@ -59,8 +67,34 @@ impl History {
     }
 
     fn trim_turns(&mut self) {
-        self.turns
-            .drain(..self.turns.len().saturating_sub(self.limit));
+        self.remove(self.turns.len().saturating_sub(self.limit));
+    }
+
+    pub fn remove(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.turns.drain(..count);
+        self.images = self
+            .images
+            .split_off(&count)
+            .into_iter()
+            .map(|(i, pair)| (i - count, pair))
+            .collect();
+    }
+
+    pub fn append(
+        &mut self,
+        message: String,
+        text: String,
+        user: Vec<String>,
+        generated: Vec<String>,
+    ) {
+        if !user.is_empty() || !generated.is_empty() {
+            self.images
+                .insert(self.turns.len(), Images { user, generated });
+        }
+        self.turns.push((message, text));
     }
 
     pub fn auto_compact(&mut self, ctx: &Context, model: &str) -> Result<(), String> {
@@ -79,11 +113,11 @@ impl History {
     // Only send old exchanges and the previous summary, never the full history object.
     pub fn compact(&mut self, ctx: &Context, model: &str, count: usize) -> Result<(), String> {
         self.summary = summarize(ctx, model, &self.summary, &self.turns[..count])?;
-        self.turns.drain(..count);
+        self.remove(count);
         Ok(())
     }
 
-    pub fn input(&self, profile: &str, message: &str) -> Vec<Value> {
+    pub fn input(&self, profile: &str, message: &str, images: &[String]) -> Vec<Value> {
         let mut input = Vec::new();
         for (label, text) in [
             ("以前の会話の要約", self.summary.as_str()),
@@ -94,11 +128,19 @@ impl History {
                 input.push(json!({"role":"user","content":format!("{label}\n{text}")}));
             }
         }
-        for (user, assistant) in &self.turns {
-            input.push(json!({"role":"user","content":user}));
+        for (index, (user, assistant)) in self.turns.iter().enumerate() {
+            let media = self.images.get(&index);
+            let mut question = json!({"role":"user","content":user});
+            if let Some(pair) = media {
+                question["images"] = json!(pair.user);
+            }
+            input.push(question);
             input.push(json!({"role":"assistant","content":assistant}));
+            if let Some(pair) = media.filter(|m| !m.generated.is_empty()) {
+                input.push(json!({"role":"user","content":"直前の回答で Bot が生成した添付画像（参考資料）","images":pair.generated}));
+            }
         }
-        input.push(json!({"role":"user","content":message}));
+        input.push(json!({"role":"user","content":message,"images":images}));
         input
     }
 
@@ -114,7 +156,7 @@ impl History {
             remove += 1;
             size -= save(turn)?.len() + usize::from(remove < self.turns.len());
         }
-        self.turns.drain(..remove);
+        self.remove(remove);
         if let Some(mut channel) = channel {
             channel.history = self;
             Ok(Reply::SaveChannel((save(&channel)?, reply)))

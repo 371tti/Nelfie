@@ -148,6 +148,21 @@ impl Context {
         services::call(operation, &json)
     }
 
+    /// Reference a generated image inside this conversation (discord.context).
+    pub fn image_ref(&self, file: &services::File) -> Result<Option<String>, String> {
+        services::image_ref(file)
+    }
+
+    /// Set the text sent with the first file of a reply.
+    pub fn caption(&self, file: &services::File, text: &str) -> Result<(), String> {
+        services::caption(file, text)
+    }
+
+    /// Replace the in-progress Discord reply, preserving its visibility.
+    pub fn progress(&self, text: &str) -> Result<(), String> {
+        self.json("discord.progress", &serde_json::json!({"text":text}))
+    }
+
     /// Invoke a declared operation and attach its result without copying the file into Wasm.
     pub fn attachment(
         &self,

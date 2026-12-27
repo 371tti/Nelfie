@@ -11,7 +11,7 @@ use std::{
 };
 
 pub(super) struct Responses {
-    client: reqwest::Client,
+    pub(super) client: reqwest::Client,
     endpoint: reqwest::Url,
     recent: Mutex<VecDeque<(Instant, u64, Actor)>>,
 }
@@ -58,7 +58,8 @@ impl App {
         id: &str,
         revision: &str,
         actor: &Actor,
-        input: String,
+        scope: Option<&super::turn::Scope>,
+        mut input: serde_json::Value,
     ) -> Result<Data> {
         let key = {
             let state = self.guild(guild)?;
@@ -75,13 +76,13 @@ impl App {
         };
         let http = &self.0.responses;
         http.reserve(guild, actor)?;
+        self.0.images.resolve(scope, &mut input)?;
         let failure = || UserError("OpenAI に接続できませんでした。".into());
         let response = http
             .client
             .post(http.endpoint.clone())
             .bearer_auth(key)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(input)
+            .json(&input)
             .send()
             .await
             .map_err(|_| failure())?;

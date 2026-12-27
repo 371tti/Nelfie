@@ -18,9 +18,9 @@ Bot Server がパッケージ内の全コマンド、提供 API、ボタンと�
 | レベル | 対象 | 例 |
 |---|---|---|
 | L0 基本 | 時刻・乱数・通常設定、コマンドの引数と 1 回の応答 | Ping、Hello |
-| L1 対話・API 提供 | ボタン、フォーム、入力中表示、ほかのプラグインへの API 提供 | Quiz、Dice、Time Tool |
+| L1 対話・API 提供 | ボタン、フォーム、入力中・進捗表示、ほかのプラグインへの API 提供 | Quiz、Dice、Time Tool |
 | L2 保存・API 連携 | 個人設定、個人・チャンネルの保存領域、必須・任意 API の呼び出し | 保存機能付きコマンド、計算 API の利用 |
-| L3 外部送信・投稿受信・VC | OpenAI・公式 API への送信、メンション受信、投稿の読み取り、VC への参加 | OpenAI Provider、Typst、Chat、Voice Channel |
+| L3 外部送信・投稿受信・VC | OpenAI・公式 API への送信、メンション・返信の受信、発言者や添付画像の取得、投稿の読み取り、VC への参加 | OpenAI Provider、Typst、Chat、Voice Channel |
 
 Bot 管理者は `nelfie-bot --guild 42 --max-permission-level 2` のように、Bot 全体で受け入れる上限を 0〜3 で指定できます。既定は 3 です。上限を超えるパッケージは導入・更新・有効化できません。上限を下げて再起動すると、該当プラグインと必須依存元が停止します。上限を戻した後は、Guild 管理者が提供元から順に再度有効化します。
 

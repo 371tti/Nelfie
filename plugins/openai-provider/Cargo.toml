@@ -1,8 +1,8 @@
 [package]
 name = "openai-provider"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
-description = "OpenAI Responses API で会話を生成します。API キーと利用できるモデルを設定してください。"
+description = "OpenAI Responses API で画像やツールの結果を含む会話を生成します。API キーと利用できるモデルを設定してください。"
 
 [lib]
 crate-type = ["cdylib"]

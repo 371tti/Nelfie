@@ -1,0 +1,241 @@
+use super::{Client, Reply, attachments};
+use crate::{App, app::Turn, services::UserError};
+use anyhow::Result;
+use serde_json::json;
+use std::time::Duration;
+use tokio::sync::mpsc;
+use twilight_model::{
+    channel::{
+        Message,
+        message::{AllowedMentions, MessageType},
+    },
+    id::{
+        Id,
+        marker::{ChannelMarker, MessageMarker},
+    },
+    user::User,
+};
+
+pub(super) fn author(user: &User, nick: Option<&str>) -> serde_json::Value {
+    json!({"user":format!("<@{}>", user.id), "username":user.name,
+        "display":nick.or(user.global_name.as_deref()).unwrap_or(&user.name)})
+}
+
+fn message_link(guild: u64, message: &Message) -> String {
+    format!(
+        "https://discord.com/channels/{guild}/{}/{}",
+        message.channel_id, message.id
+    )
+}
+
+pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
+    if msg.author.bot || msg.webhook_id.is_some() {
+        return None;
+    }
+    let parent = msg.referenced_message.as_deref().filter(|p| {
+        msg.kind == MessageType::Reply && p.channel_id == msg.channel_id && p.webhook_id.is_none()
+    });
+    let reply = parent.is_some_and(|p| p.author.id.get() == bot);
+    if !reply && !msg.mentions.iter().any(|u| u.id.get() == bot) {
+        return None;
+    }
+    let text = msg
+        .content
+        .replace(&format!("<@{bot}>"), "")
+        .replace(&format!("<@!{bot}>"), "");
+    if !reply && text == msg.content {
+        return None;
+    }
+    let text = text.trim();
+    if text.is_empty()
+        && !msg.attachments.iter().any(|a| {
+            a.content_type
+                .as_deref()
+                .is_some_and(|m| m.starts_with("image/"))
+        })
+    {
+        return None;
+    }
+    let mentions: Vec<_> = msg.mentions.iter().filter(|u| u.id.get()!=bot).take(20).map(|u|
+        json!({"user":format!("<@{}>",u.id),"username":u.name,"nick":u.member.as_ref().and_then(|m| m.nick.as_ref())})
+    ).collect();
+    let metadata = json!({
+        "author": author(&msg.author, msg.member.as_ref().and_then(|m|m.nick.as_deref())),
+        "channel": format!("<#{}>",msg.channel_id), "message":message_link(guild,msg), "message_id":msg.id.to_string(),
+        "mentions":mentions,
+        "reply_to":parent.map(|p| json!({
+            "message":message_link(guild,p), "message_id":p.id.to_string(),
+            "author":author(&p.author,p.member.as_ref().and_then(|m| m.nick.as_deref())),
+            "excerpt":p.content.chars().take(600).collect::<String>()
+        })),
+    });
+    Some(Turn {
+        text: text.to_owned(),
+        metadata: metadata.to_string(),
+        attachments: msg.attachments.clone(),
+        progress: None,
+    })
+}
+
+async fn send(
+    http: &Client,
+    channel: Id<ChannelMarker>,
+    original: Id<MessageMarker>,
+    progress: Option<Id<MessageMarker>>,
+    content: Option<&str>,
+    files: &[twilight_model::http::attachment::Attachment],
+) -> Result<Id<MessageMarker>> {
+    let allowed = AllowedMentions::default();
+    if let Some(id) = progress {
+        let mut update = http
+            .update_message(channel, id)
+            .allowed_mentions(Some(&allowed))
+            .content(content);
+        if !files.is_empty() {
+            update = update.attachments(files);
+        }
+        match update.await {
+            Ok(_) => return Ok(id),
+            Err(error) if matches!(error.kind(), twilight_http::error::ErrorType::Response {status,..} if status.get()==404) =>
+                {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let mut send = http
+        .create_message(channel)
+        .reply(original)
+        .allowed_mentions(Some(&allowed));
+    if let Some(content) = content {
+        send = send.content(content);
+    }
+    if !files.is_empty() {
+        send = send.attachments(files);
+    }
+    Ok(send.await?.model().await?.id)
+}
+
+pub(super) async fn respond(
+    app: &App,
+    http: &Client,
+    guild: u64,
+    message: &Message,
+    mut turn: Turn,
+) -> Result<()> {
+    let channel = message.channel_id;
+    let (sender, mut updates) = mpsc::channel(1);
+    turn.progress = Some(sender);
+    let mut progress = None;
+    let run = app.mention(
+        guild,
+        channel.get(),
+        message.author.id.get(),
+        turn,
+        super::typing(http, channel),
+    );
+    let report = async {
+        while let Some(text) = updates.recv().await {
+            if updates.is_closed() {
+                break;
+            }
+            if let Ok(Ok(id)) = tokio::time::timeout(
+                Duration::from_secs(6),
+                send(http, channel, message.id, progress, Some(&text), &[]),
+            )
+            .await
+            {
+                progress = Some(id);
+            }
+        }
+    };
+    let (result, ()) = tokio::join!(run, report);
+    let (text, files) = match result {
+        Ok(None) => return Ok(()),
+        Ok(Some(Reply::Text(text))) => (Some(text), vec![]),
+        Ok(Some(Reply::Attachments(mut files))) => (files[0].caption.take(), attachments(files)),
+        Ok(_) => unreachable!(),
+        Err(error) => {
+            eprintln!("Guild {guild} で会話の処理に失敗しました");
+            let text = error
+                .downcast_ref::<UserError>()
+                .map_or("応答を生成できませんでした。", |e| {
+                    e.0.as_str()
+                });
+            (Some(text.to_owned()), vec![])
+        }
+    };
+    send(http, channel, message.id, progress, text.as_deref(), &files).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message() -> Message {
+        serde_json::from_value(json!({
+            "id":"123","channel_id":"9","guild_id":"1","type":0,
+            "author":{"id":"3","username":"hana","global_name":"はな","discriminator":"0"},
+            "content":"質問", "timestamp":"2026-01-01T00:00:00.000000+00:00","tts":false,
+            "mention_everyone":false,"mentions":[],"mention_roles":[],
+            "attachments":[],"embeds":[],"pinned":false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn reply_without_ping_includes_source_and_preserves_other_mentions() {
+        let mut msg = message();
+        assert!(incoming(1, 42, &msg).is_none());
+        let mut parent = message();
+        parent.id = Id::new(99);
+        parent.author.id = Id::new(42);
+        parent.author.bot = true;
+        parent.content = "前の回答".into();
+        msg.kind = MessageType::Reply;
+        msg.referenced_message = Some(Box::new(parent));
+        let turn = incoming(1, 42, &msg).unwrap();
+        assert_eq!(turn.text, "質問");
+        assert!(
+            turn.metadata
+                .contains("https://discord.com/channels/1/9/99")
+        );
+        assert!(turn.metadata.contains("はな") && turn.metadata.contains("前の回答"));
+        msg.referenced_message.as_mut().unwrap().author.id = Id::new(4);
+        assert!(incoming(1, 42, &msg).is_none());
+        msg.mentions = serde_json::from_value(json!([
+            {"id":"42","username":"bot","discriminator":"0","public_flags":0},
+            {"id":"5","username":"yuki","discriminator":"0","public_flags":0}
+        ]))
+        .unwrap();
+        msg.content = "<@!42> <@5> について".into();
+        let turn = incoming(1, 42, &msg).unwrap();
+        assert_eq!(turn.text, "<@5> について");
+        assert!(turn.metadata.contains("yuki"));
+        msg.author.bot = true;
+        assert!(incoming(1, 42, &msg).is_none());
+        msg.author.bot = false;
+        msg.webhook_id = Some(Id::new(2));
+        assert!(incoming(1, 42, &msg).is_none());
+    }
+
+    #[test]
+    fn only_directly_addressed_images_start_a_turn() {
+        let mut msg = message();
+        msg.content = "<@42>".into();
+        msg.mentions = serde_json::from_value(json!([
+            {"id":"42","username":"bot","discriminator":"0","public_flags":0}
+        ]))
+        .unwrap();
+        assert!(incoming(1, 42, &msg).is_none());
+        msg.attachments = serde_json::from_value(json!([
+            {"id":"5","filename":"x.png","content_type":"image/png","size":45,
+             "url":"https://cdn.discordapp.com/attachments/9/5/x.png?secret=123","proxy_url":""}
+        ]))
+        .unwrap();
+        let turn = incoming(1, 42, &msg).unwrap();
+        assert_eq!(turn.attachments.len(), 1);
+        assert!(!turn.metadata.contains("secret"));
+        msg.content.clear();
+        assert!(incoming(1, 42, &msg).is_none());
+    }
+}

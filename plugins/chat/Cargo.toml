@@ -1,8 +1,8 @@
 [package]
 name = "chat"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
-description = "個人の AI チャットとチャンネルでのメンション応答を提供します。"
+description = "画像を含む個人チャット、メンション・返信への応答、ツールによる成果物の作成と確認を提供します。"
 
 [lib]
 crate-type = ["cdylib"]

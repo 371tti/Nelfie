@@ -270,6 +270,30 @@ impl Host {
 const MAX_PREFERENCE: usize = 4096;
 
 impl services::Host for Host {
+    fn image_ref(&mut self, file: Resource<File>) -> Result<Option<String>, String> {
+        let File::Attachment(image) = self.files.get(&file).map_err(|_| "添付がありません")?
+        else {
+            return Err("添付ではありません".into());
+        };
+        self.access
+            .as_ref()
+            .ok_or("連携先がありません")?
+            .image_ref(image)
+    }
+
+    fn caption(&mut self, file: Resource<File>, text: String) -> Result<(), String> {
+        let File::Attachment(attachment) =
+            self.files.get_mut(&file).map_err(|_| "添付がありません")?
+        else {
+            return Err("添付ではありません".into());
+        };
+        if text.trim().is_empty() || text.encode_utf16().count() > 2000 {
+            return Err("添付の本文は 1〜2000 文字で入力してください。".into());
+        }
+        attachment.caption = Some(text);
+        Ok(())
+    }
+
     fn stage_preference(&mut self, value: String) -> Result<(), String> {
         if !self.allowed.iter().any(|op| op == crate::policy::SETTINGS) {
             return Err("個人設定の利用が許可されていません。".into());

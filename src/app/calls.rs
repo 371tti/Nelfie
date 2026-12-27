@@ -1,4 +1,4 @@
-use super::{Actor, App, Installed, Invocation};
+use super::{Actor, App, Installed, Invocation, Turn, turn::Scope};
 mod optional;
 use crate::{
     policy,
@@ -50,6 +50,11 @@ pub struct Access {
     revision: String,
     files: Arc<Semaphore>,
     destination: Destination,
+    turn: Option<Arc<Turn>>,
+    scope: Option<Scope>,
+    progress: AtomicU8,
+    context_read: std::sync::atomic::AtomicBool,
+    previews: AtomicU8,
     completing: bool,
     optional_left: AtomicU8,
     budget: Arc<AtomicU8>,
@@ -67,7 +72,9 @@ impl Access {
         call.command
             .uses
             .iter()
-            .any(|id| !policy::builtin(id))
+            .any(|id| {
+                !policy::builtin(id) || matches!(id.as_str(), policy::CONTEXT | policy::PROGRESS)
+            })
             .then(|| Self {
                 app: app.clone(),
                 guild,
@@ -76,6 +83,12 @@ impl Access {
                 revision: call.revision.clone(),
                 files: call.files.clone(),
                 destination,
+                turn: call.turn.clone(),
+                scope: (!completing && call.command.uses.iter().any(|s| s == policy::CONTEXT))
+                    .then(|| Scope::new(guild, call, actor)),
+                progress: AtomicU8::new(4),
+                context_read: Default::default(),
+                previews: AtomicU8::new(8),
                 completing,
                 optional_left: AtomicU8::new(8),
                 budget: Arc::new(AtomicU8::new(
@@ -88,7 +101,7 @@ impl Access {
             })
     }
 
-    fn nested(&self, target: &Installed) -> Self {
+    fn nested(&self, target: &Installed, optional: bool) -> Self {
         Self {
             app: self.app.clone(),
             guild: self.guild,
@@ -97,6 +110,11 @@ impl Access {
             revision: target.revision.clone(),
             files: target.files.clone(),
             destination: self.destination,
+            turn: None,
+            scope: if optional { None } else { self.scope.clone() },
+            progress: AtomicU8::new(0),
+            context_read: Default::default(),
+            previews: AtomicU8::new(8),
             completing: self.completing,
             optional_left: AtomicU8::new(8),
             budget: self.budget.clone(),
@@ -162,13 +180,30 @@ impl Access {
         Ok(op.map(|op| optional::contract(name, op).to_string()))
     }
 
+    pub(crate) fn image_ref(
+        &self,
+        file: &crate::services::Attachment,
+    ) -> Result<Option<String>, String> {
+        let scope = self
+            .scope
+            .as_ref()
+            .ok_or("画像の利用が許可されていません。")?;
+        self.previews
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .map_err(|_| "画像のプレビューは8回までです")?;
+        Ok(self.app.0.images.insert(scope, &file.media, &file.bytes))
+    }
+
     pub(crate) async fn call(
         &self,
         operation: &str,
         input: String,
         optional: bool,
     ) -> Result<Data> {
-        self.charge()?;
+        // Context is read once and progress has its own per-response limit.
+        if !matches!(operation, policy::CONTEXT | policy::PROGRESS) {
+            self.charge()?;
+        }
         if valid_operation(operation) {
             let api = &self
                 .app
@@ -199,6 +234,42 @@ impl Access {
             arguments.is_object(),
             "API の入力には JSON オブジェクトが必要です"
         );
+        if operation == policy::CONTEXT {
+            let scope = self.scope.as_ref().context("会話の情報を利用できません")?;
+            ensure!(
+                !self.context_read.swap(true, Ordering::Relaxed),
+                "会話の情報は一度だけ取得できます"
+            );
+            let context = if let Some(turn) = &self.turn {
+                self.app
+                    .0
+                    .images
+                    .context(&self.app.0.responses.client, scope, turn)
+                    .await?
+            } else {
+                serde_json::json!({"metadata":"","images":[]})
+            };
+            return Ok(Data::Json(context.to_string()));
+        }
+        if operation == policy::PROGRESS {
+            ensure!(
+                !self.completing
+                    && self
+                        .progress
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                        .is_ok(),
+                "進捗の表示は4回までです"
+            );
+            let text = arguments["text"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.chars().count() <= 200)
+                .context("進捗の本文が不正です")?;
+            if let Some(sender) = self.turn.as_ref().and_then(|t| t.progress.as_ref()) {
+                // Progress is best-effort. A slow Discord connection must not block the final answer.
+                let _ = sender.try_send(text.to_owned());
+            }
+            return Ok(Data::Json("null".into()));
+        }
         if operation == policy::OPTIONAL_API {
             let state = self.app.guild(self.guild)?;
             self.current(&state)?;
@@ -208,7 +279,14 @@ impl Access {
             ensure!(!self.completing, "補完中に生成はできません");
             return self
                 .app
-                .post_responses(self.guild, &self.caller, &self.revision, &self.actor, input)
+                .post_responses(
+                    self.guild,
+                    &self.caller,
+                    &self.revision,
+                    &self.actor,
+                    self.scope.as_ref(),
+                    arguments,
+                )
                 .await;
         }
         let (api, _) = operation.split_once('.').context("API 操作が不正です")?;
@@ -235,7 +313,7 @@ impl Access {
                 target.package.clone(),
                 target.slots.clone(),
                 target.saved.settings.clone(),
-                self.nested(target),
+                self.nested(target, optional),
                 target.changed.subscribe(),
             )
         };

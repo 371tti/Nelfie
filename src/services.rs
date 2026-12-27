@@ -29,6 +29,7 @@ pub struct Services {
 }
 
 pub struct Attachment {
+    pub caption: Option<String>,
     pub filename: String,
     pub media: String,
     pub bytes: Vec<u8>,
@@ -282,6 +283,7 @@ impl Services {
             let bytes = body(response, max_file.min(MAX_FILE)).await?;
             ensure!(!bytes.is_empty(), "添付が空です");
             Ok(Data::File(File::Attachment(Attachment {
+                caption: None,
                 filename: filename.clone(),
                 media: op.media.clone(),
                 bytes,

@@ -28,6 +28,7 @@ mod api {
     struct ToolResult {
         id: String,
         output: String,
+        image: Option<String>,
     }
 
     #[derive(Deserialize)]
@@ -40,6 +41,8 @@ mod api {
     struct Message {
         role: Role,
         content: String,
+        #[serde(default)]
+        images: Vec<String>,
     }
 
     #[derive(Deserialize, Serialize)]
@@ -49,13 +52,26 @@ mod api {
         Assistant,
     }
 
+    fn content(text: String, images: Vec<String>) -> Value {
+        if images.is_empty() {
+            return Value::String(text);
+        }
+        let mut parts = vec![json!({"type":"input_text","text":text})];
+        parts.extend(
+            images
+                .into_iter()
+                .map(|image| json!({"type":"input_image","image_url":image})),
+        );
+        Value::Array(parts)
+    }
+
     fn catalog(ctx: &Context) -> Result<Vec<&str>, String> {
         Ok(ctx.setting("models")?.split(',').map(str::trim).collect())
     }
 
     /// 利用可能なモデル ID を列挙します。
     #[provide(
-        path = "openai-provider/text@2.models",
+        path = "openai-provider/text@3.models",
         result = r#"{"type":"array","items":{"type":"string"}}"#
     )]
     fn models(ctx: &Context, _: Value) -> Result<ApiOutput, String> {
@@ -64,21 +80,21 @@ mod api {
 
     /// 会話から返信または次の操作を生成します。
     #[provide(
-        path = "openai-provider/text@2.generate",
+        path = "openai-provider/text@3.generate",
         parameters = r#"{
             "type":"object","additionalProperties":false,
             "required":["model","instructions","input","tools","require_tool"],
             "properties":{
                 "model":{"type":"string"},"instructions":{"type":"string"},"require_tool":{"type":"boolean"},
                 "input":{"type":"array","items":{"type":"object","required":["role","content"],
-                    "properties":{"role":{"enum":["user","assistant"]},"content":{"type":"string"}},"additionalProperties":false}},
+                    "properties":{"role":{"enum":["user","assistant"]},"content":{"type":"string"},"images":{"type":"array","items":{"type":"string","pattern":"^nelfie:[a-f0-9]{32}$"},"maxItems":8}},"additionalProperties":false}},
                 "tools":{"type":"array","items":{"type":"object","required":["name","description","parameters","output"],
                     "properties":{"name":{"type":"string"},"description":{"type":"string"},"parameters":{"type":"object"},
                         "output":{"enum":["json","file"]},"result":{}},"additionalProperties":false}},
                 "continuation":{"type":"object","required":["items","results"],"additionalProperties":false,
                     "properties":{"items":{"type":"array"},"results":{"type":"array","items":{
                         "type":"object","required":["id","output"],"additionalProperties":false,
-                        "properties":{"id":{"type":"string"},"output":{"type":"string"}}}}}}
+                        "properties":{"id":{"type":"string"},"output":{"type":"string"},"image":{"type":"string","pattern":"^nelfie:[a-f0-9]{32}$"}}}}}}
             }
         }"#,
         result = r#"{"type":"object","oneOf":[
@@ -98,10 +114,20 @@ mod api {
             .setting("max_output_tokens")?
             .parse()
             .map_err(|_| "出力上限が不正です")?;
+        let mut input = Vec::new();
+        for message in request.input {
+            if matches!(message.role, Role::Assistant) && !message.images.is_empty() {
+                return Err("画像は入力メッセージに含めてください。".into());
+            }
+            input.push(
+                json!({"role":message.role,"content":content(message.content,message.images)}),
+            );
+        }
+        let start = input.len();
         let mut body = json!({
             "model": request.model,
             "instructions": request.instructions,
-            "input": request.input,
+            "input": input,
             "max_output_tokens": limit,
             "store": false
         });
@@ -148,10 +174,7 @@ mod api {
         let (calls, text) = parse_output(&response.output, &names, &mut ids)?;
         if !calls.is_empty() {
             // Keep only the tool exchange. Chat supplies the original messages each round.
-            let mut history = body["input"]
-                .as_array_mut()
-                .unwrap()
-                .split_off(request.input.len());
+            let mut history = body["input"].as_array_mut().unwrap().split_off(start);
             history.extend(response.output);
             let mut result = json!({"kind":"tools","calls":calls});
             result["continuation"] = Value::Array(history);
@@ -191,7 +214,14 @@ mod api {
                     pending.push_back(call_id(item, ids)?);
                 }
                 Some("function_call_output")
-                    if item["output"].is_string()
+                    if (item["output"].is_string()
+                        || item["output"].as_array().is_some_and(|parts| {
+                            parts.len() == 2
+                                && parts[0]["type"] == "input_text"
+                                && parts[0]["text"].is_string()
+                                && parts[1]["type"] == "input_image"
+                                && parts[1]["image_url"].is_string()
+                        }))
                         && pending.front().is_some_and(|id| item["call_id"] == *id) =>
                 {
                     pending.pop_front();
@@ -212,7 +242,7 @@ mod api {
             round
                 .results
                 .into_iter()
-                .map(|r| json!({"type":"function_call_output","call_id":r.id,"output":r.output})),
+                .map(|r| json!({"type":"function_call_output","call_id":r.id,"output":content(r.output, r.image.into_iter().collect())})),
         );
         Ok(round.items)
     }
@@ -278,6 +308,7 @@ mod api {
             let result = |id: &str| ToolResult {
                 id: id.into(),
                 output: format!("result-{id}"),
+                image: None,
             };
             let reversed = Continuation {
                 items: items.clone(),

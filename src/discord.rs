@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
+mod chat;
 pub(crate) mod global;
 mod options;
 mod sync;
@@ -290,6 +291,12 @@ async fn respond(
     };
     let (guild, user) = (guild.get(), user.get());
     let client = http.interaction(interaction.application_id);
+    let author = interaction.author().map(|user| {
+        chat::author(
+            user,
+            interaction.member.as_ref().and_then(|m| m.nick.as_deref()),
+        )
+    });
     let command = match interaction.data {
         Some(InteractionData::ApplicationCommand(command)) => command,
         Some(data) => {
@@ -352,6 +359,20 @@ async fn respond(
                     | Permissions::ADMINISTRATOR,
             )
         });
+    let users: Vec<_> = command
+        .resolved
+        .iter()
+        .flat_map(|data| {
+            data.users
+                .values()
+                .map(|u| chat::author(u, data.members.get(&u.id).and_then(|m| m.nick.as_deref())))
+        })
+        .collect();
+    let uploads = command
+        .resolved
+        .as_ref()
+        .map(|r| r.attachments.values().cloned().collect())
+        .unwrap_or_default();
     let resolved = app.discord_request(guild, *command);
     if test_mode && resolved.is_none() {
         return Ok(());
@@ -432,22 +453,44 @@ async fn respond(
         ..
     }) = resolved
     {
-        match app
-            .run(
-                guild,
-                Origin::Discord {
-                    can_manage,
-                    user,
-                    channel,
-                    source: &source,
-                    elapsed,
-                    attachment_limit: interaction.attachment_size_limit,
-                },
-                &name,
-                args,
-            )
-            .await
-        {
+        let (sender, mut updates) = tokio::sync::mpsc::channel(1);
+        let turn = crate::app::Turn {
+            metadata: serde_json::json!({"author":author,"mentions":users,"channel":format!("<#{channel}>"), "guild_id":guild.to_string()}).to_string(),
+            attachments: uploads,
+            progress: Some(sender),
+            ..Default::default()
+        };
+        let run = app.run_turn(
+            guild,
+            Origin::Discord {
+                can_manage,
+                user,
+                channel,
+                source: &source,
+                elapsed,
+                attachment_limit: interaction.attachment_size_limit,
+            },
+            &name,
+            args,
+            Some(turn),
+        );
+        let report = async {
+            let allowed = AllowedMentions::default();
+            while let Some(text) = updates.recv().await {
+                if updates.is_closed() {
+                    break;
+                }
+                let update = client
+                    .update_response(&interaction.token)
+                    .allowed_mentions(Some(&allowed))
+                    .content(Some(&text));
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(6), async { update.await })
+                        .await;
+            }
+        };
+        let (result, ()) = tokio::join!(run, report);
+        match result {
             Ok(reply) => reply,
             Err(error) => {
                 eprintln!("Guild {guild} でコマンドの実行に失敗しました");
@@ -473,7 +516,13 @@ async fn respond(
         }
         Reply::Form { .. } => unreachable!("only a button can open a modal"),
         Reply::Text(content) => update.content(Some(&content)).await,
-        Reply::Attachments(files) => update.attachments(&attachments(files)).await,
+        Reply::Attachments(mut files) => {
+            let caption = files[0].caption.take();
+            update
+                .content(caption.as_deref())
+                .attachments(&attachments(files))
+                .await
+        }
     };
     if sent.is_err() {
         eprintln!("Guild {guild} への応答を送信できませんでした");
@@ -509,13 +558,6 @@ async fn typing(http: &Client, channel: Id<twilight_model::id::marker::ChannelMa
     }
 }
 
-fn mention_text(content: &str, bot: u64) -> Option<String> {
-    let text = content
-        .replace(&format!("<@{bot}>"), "")
-        .replace(&format!("<@!{bot}>"), "");
-    (text.len() != content.len() && !text.trim().is_empty()).then(|| text.trim().to_owned())
-}
-
 pub async fn run(
     app: App,
     token: String,
@@ -542,16 +584,23 @@ pub async fn run(
             | EventTypeFlags::GUILD_DELETE
             | EventTypeFlags::GUILD_UPDATE;
     }
+    use twilight_model::oauth::ApplicationFlags;
+    let content = info.flags.is_some_and(|flags| {
+        flags.intersects(
+            ApplicationFlags::GATEWAY_MESSAGE_CONTENT
+                | ApplicationFlags::GATEWAY_MESSAGE_CONTENT_LIMITED,
+        )
+    });
+    if content {
+        // Discord can omit both text and attachments on replies with notifications off.
+        intents |= Intents::MESSAGE_CONTENT;
+    }
     if enable_voice {
-        use twilight_model::oauth::ApplicationFlags;
         ensure!(
-            info.flags.is_some_and(|flags| flags.intersects(
-                ApplicationFlags::GATEWAY_MESSAGE_CONTENT
-                    | ApplicationFlags::GATEWAY_MESSAGE_CONTENT_LIMITED
-            )),
+            content,
             "Developer Portal で Message Content Intent を有効にしてください"
         );
-        intents |= Intents::GUILD_VOICE_STATES | Intents::MESSAGE_CONTENT;
+        intents |= Intents::GUILD_VOICE_STATES;
         events |= EventTypeFlags::VOICE_SERVER_UPDATE | EventTypeFlags::VOICE_STATE_UPDATE;
     }
     let mut shard = Shard::new(ShardId::ONE, token, intents);
@@ -601,57 +650,23 @@ pub async fn run(
                 Ok(Event::GuildUpdate(g)) if app.manages(g.id.get()) => {
                     app.joined(g.id.get(), g.name.clone(), g.icon.map(|v| v.to_string()))?;
                 }
-                Ok(Event::MessageCreate(message))
-                    if !message.author.bot
-                        && message.webhook_id.is_none()
-                        && message.mentions.iter().any(|user| user.id == bot) =>
-                {
+                Ok(Event::MessageCreate(message)) => {
                     let Some(guild) = message.guild_id.map(|id| id.get()) else {
-                        continue;
-                    };
-                    let Some(text) = mention_text(&message.content, bot.get()) else {
                         continue;
                     };
                     if !app.manages(guild) {
                         continue;
                     }
+                    let Some(turn) = chat::incoming(guild, bot.get(), &message) else {
+                        continue;
+                    };
                     let (app, http) = (app.clone(), http.clone());
                     tokio::spawn(async move {
-                        let channel = message.channel_id;
-                        let reply = match app
-                            .mention(
-                                guild,
-                                channel.get(),
-                                message.author.id.get(),
-                                text,
-                                typing(&http, channel),
-                            )
+                        if chat::respond(&app, &http, guild, &message, turn)
                             .await
+                            .is_err()
                         {
-                            Ok(Some(text)) => text,
-                            Ok(None) => return,
-                            Err(e) => {
-                                eprintln!("Guild {guild} でメンション応答に失敗しました");
-                                let Some(error) = e.downcast_ref::<UserError>() else {
-                                    return;
-                                };
-                                Reply::Text(error.to_string())
-                            }
-                        };
-                        let allowed = AllowedMentions::default();
-                        let send = http
-                            .create_message(channel)
-                            .reply(message.id)
-                            .allowed_mentions(Some(&allowed));
-                        let sent = match reply {
-                            Reply::Text(text) => send.content(&text).await,
-                            Reply::Attachments(files) => {
-                                send.attachments(&attachments(files)).await
-                            }
-                            _ => unreachable!(),
-                        };
-                        if sent.is_err() {
-                            eprintln!("Guild {guild} でメンションへの返信を送信できませんでした");
+                            eprintln!("Guild {guild} で返信を送信できませんでした");
                         }
                     });
                 }
@@ -717,21 +732,6 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn only_an_explicit_mention_with_text_starts_a_turn() {
-        assert_eq!(
-            super::mention_text("<@!42> こんにちは", 42).as_deref(),
-            Some("こんにちは")
-        );
-        assert_eq!(
-            super::mention_text("これは <@42> 質問", 42).as_deref(),
-            Some("これは  質問")
-        );
-        for text in ["<@420> こんにちは", "<@&42> 質問", "通常の返信", " <@42> "] {
-            assert!(super::mention_text(text, 42).is_none());
-        }
-    }
-
     use super::*;
     use serde_json::json;
     use std::collections::HashMap;
