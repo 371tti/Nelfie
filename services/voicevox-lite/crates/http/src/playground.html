@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VOICEVOX ENGINE LITE Playground</title>
+  <style>
+    body { max-width: 960px; margin: 2rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; }
+    label { display: block; margin: 0.8rem 0 0.25rem; }
+    input, select, textarea, button { font: inherit; }
+    input, select, textarea { box-sizing: border-box; max-width: 100%; padding: 0.35rem; }
+    textarea { width: 100%; }
+    button { margin: 0.5rem 0.4rem 0.5rem 0; padding: 0.35rem 0.65rem; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    audio:not([hidden]) { display: block; width: 100%; margin-top: 1rem; }
+    .row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; }
+    .row label { margin-right: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h1>VOICEVOX ENGINE LITE</h1>
+  <p>APIプレイグラウンド</p>
+
+  <h2>APIドキュメント</h2>
+  <ul>
+    <li><code>GET /</code> このプレイグラウンド</li>
+    <li><code>GET /speakers</code> 話者とスタイルの一覧</li>
+    <li><code>GET /version</code> エンジンのバージョン</li>
+    <li><code>POST /audio_query?text=...&amp;speaker={id}</code> テキストからAudioQueryを生成。<code>frontend_backend=legacy|haqumei</code>、<code>english_mode=legacy|off|kana|natural_v1|natural_v2|natural_v3|natural_v4|natural_v5</code>は任意指定</li>
+    <li><code>POST /accent_phrases?text=...&amp;speaker={id}&amp;is_kana=false</code> 同じ設定でAccentPhrase配列を生成。<code>is_kana=true</code>はカナ解析を優先</li>
+    <li><code>POST /synthesis?speaker={id}</code> AudioQuery JSONを全量合成したWAVとして返す</li>
+    <li><code>POST /streaming_synthesis?speaker={id}&amp;segment_length=0.3</code> StreamingTalk用のWAVストリーム。segment_lengthは秒単位で省略可能</li>
+    <li><code>POST /synthesis_pcm?speaker={id}&amp;format=i16|f32&amp;segment_length=0.3</code> StreamingTalk用のraw PCMストリーム。formatの既定値はi16</li>
+    <li><code>GET /speaker_info?speaker_uuid=...</code> 話者の追加情報</li>
+  </ul>
+  <p>既定はlegacy + legacyです。Haqumeiの既定モードはnatural_v1です。<code>enable_katakana_english=false</code>は追加英語処理を停止します。natural_v2からnatural_v5は実験モードです。natural_v3では<code>english_profile=natural|phonetic</code>を選べます。既定はnaturalです。natural_v4は英語を文単位で韻律化し、natural_v5はCOREの局所的な音高変動を保ちながら強勢と句境界を補正します。</p>
+  <p>ストリーミング2 APIはStreamingTalkスタイル専用です。形式やパラメーターの詳細は各レスポンスヘッダーとエラー内容を確認してください。</p>
+
+  <h2>合成プレイグラウンド</h2>
+  <div class="row">
+    <label>話者スタイル<br><select id="speaker"><option value="">話者一覧を読み込み中...</option></select></label>
+    <label>フロントエンド<br><select id="frontendBackend"><option value="">サーバー既定</option><option value="legacy">legacy</option><option value="haqumei">haqumei</option></select></label>
+    <label>英語モード<br><select id="englishMode"><option value="">バックエンド既定</option><option value="legacy">legacy</option><option value="off">off</option><option value="kana">kana</option><option value="natural_v1">natural_v1</option><option value="natural_v2">natural_v2</option><option value="natural_v3">natural_v3</option><option value="natural_v4">natural_v4</option><option value="natural_v5">natural_v5</option></select></label>
+    <label>英語プロファイル（v3）<br><select id="englishProfile"><option value="natural">Natural</option><option value="phonetic">Phonetic</option></select></label>
+    <label>segment_length（秒）<br><input id="segmentLength" type="number" min="0.006" step="0.1" value="0.3"></label>
+    <label>PCM形式<br><select id="pcmFormat"><option value="i16">i16</option><option value="f32">f32</option></select></label>
+  </div>
+
+  <label for="text">テキスト</label>
+  <textarea id="text" rows="3">こんにちは。VOICEVOX ENGINE LITEのプレイグラウンドです。</textarea>
+  <button id="makeQuery">AudioQueryを生成</button>
+
+  <label for="query">AudioQuery JSON（編集できます）</label>
+  <textarea id="query" rows="16" spellcheck="false" placeholder="AudioQueryを生成するか、JSONを貼り付けてください"></textarea>
+  <div>
+    <button id="synthesize">WAV合成</button>
+    <button id="streamWav">WAVストリーミング</button>
+    <button id="streamPcm">PCMストリーミング</button>
+  </div>
+
+  <pre id="status" aria-live="polite">話者一覧を取得しています。</pre>
+  <audio id="player" controls hidden></audio>
+
+  <script>
+    const byId = id => document.getElementById(id);
+    const speakerSelect = byId("speaker");
+    const status = byId("status");
+    const player = byId("player");
+    let playerUrl;
+
+    async function loadSpeakers() {
+      const response = await fetch("/speakers");
+      if (!response.ok) throw new Error(`話者一覧: HTTP ${response.status}`);
+      const speakers = await response.json();
+      speakerSelect.replaceChildren();
+      for (const speaker of speakers) {
+        for (const style of speaker.styles || []) {
+          const option = document.createElement("option");
+          option.value = style.id;
+          option.textContent = `${speaker.name} / ${style.name} (${style.type}, ${style.id})`;
+          speakerSelect.append(option);
+        }
+      }
+      status.textContent = `${speakers.length}話者を読み込みました。`;
+    }
+
+    function queryParams(extra = {}) {
+      const params = new URLSearchParams({ speaker: speakerSelect.value, ...extra });
+      return params.toString();
+    }
+
+    async function makeAudioQuery() {
+      if (!speakerSelect.value) throw new Error("話者スタイルを選択してください。");
+      const text = byId("text").value;
+      const extra = { text };
+      if (byId("frontendBackend").value) extra.frontend_backend = byId("frontendBackend").value;
+      if (byId("englishMode").value) extra.english_mode = byId("englishMode").value;
+      if (byId("englishMode").value === "natural_v3") extra.english_profile = byId("englishProfile").value;
+      const params = queryParams(extra);
+      const response = await fetch(`/audio_query?${params}`, { method: "POST" });
+      if (!response.ok) throw new Error(await response.text());
+      byId("query").value = JSON.stringify(await response.json(), null, 2);
+      status.textContent = "AudioQueryを生成しました。JSONを編集して合成できます。";
+    }
+
+    async function readBody(response) {
+      if (!response.body) return [];
+      const reader = response.body.getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        total += value.byteLength;
+        status.textContent = `受信中: ${total.toLocaleString()} bytes`;
+      }
+      return chunks;
+    }
+
+    async function submit(path, kind) {
+      const query = JSON.parse(byId("query").value);
+      if (!speakerSelect.value) throw new Error("話者スタイルを選択してください。");
+      const extra = {};
+      if (kind !== "wav") extra.segment_length = byId("segmentLength").value;
+      if (kind === "pcm") extra.format = byId("pcmFormat").value;
+      const response = await fetch(`${path}?${queryParams(extra)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(query)
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+
+      const chunks = await readBody(response);
+      const contentType = response.headers.get("Content-Type") || "application/octet-stream";
+      const blob = new Blob(chunks, { type: contentType });
+      if (kind === "pcm") {
+        const format = response.headers.get("X-Audio-Format") || byId("pcmFormat").value;
+        const sampleRate = response.headers.get("X-Audio-Sample-Rate") || "?";
+        const channels = response.headers.get("X-Audio-Channels") || "?";
+        download(blob, `voice.${format}.pcm`);
+        status.textContent = `PCM受信完了: ${blob.size.toLocaleString()} bytes / ${format} / ${sampleRate} Hz / ${channels} ch`;
+      } else {
+        if (playerUrl) URL.revokeObjectURL(playerUrl);
+        playerUrl = URL.createObjectURL(blob);
+        player.src = playerUrl;
+        player.hidden = false;
+        status.textContent = `WAV受信完了: ${blob.size.toLocaleString()} bytes`;
+      }
+    }
+
+    function download(blob, name) {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function run(action) {
+      const buttons = [...document.querySelectorAll("button")];
+      buttons.forEach(button => button.disabled = true);
+      try {
+        await action();
+      } catch (error) {
+        status.textContent = `エラー: ${error.message}`;
+      } finally {
+        buttons.forEach(button => button.disabled = false);
+      }
+    }
+
+    byId("makeQuery").addEventListener("click", () => run(makeAudioQuery));
+    byId("synthesize").addEventListener("click", () => run(() => submit("/synthesis", "wav")));
+    byId("streamWav").addEventListener("click", () => run(() => submit("/streaming_synthesis", "stream-wav")));
+    byId("streamPcm").addEventListener("click", () => run(() => submit("/synthesis_pcm", "pcm")));
+    loadSpeakers().catch(error => { status.textContent = `話者一覧を取得できません: ${error.message}`; });
+  </script>
+</body>
+</html>

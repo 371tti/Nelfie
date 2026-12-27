@@ -1,0 +1,13 @@
+[package]
+name = "dice"
+version = "0.2.0"
+edition = "2024"
+description = "サイコロを振ります。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,73 @@
+package nelfie:plugin@0.7.0;
+
+interface interactions {
+    record button {
+        label: string,
+        action: string,
+        state: string,
+        ttl-seconds: u32,
+        everyone: bool,
+    }
+
+    // Staged on the current response. No message is sent from the guest.
+    add-button: func(item: button) -> result<_, string>;
+    state: func() -> string;
+}
+
+interface services {
+    // Only the invocation that received a file can attach it.
+    resource file;
+    variant output {
+        json(string),
+        attachment(file),
+    }
+    provider-id: func(api: string) -> result<string, string>;
+    describe: func(operation: string) -> result<option<string>, string>;
+    // Commit together with the command's personal or channel record.
+    stage-preference: func(value: string) -> result<_, string>;
+    call: func(operation: string, input: string) -> result<output, string>;
+}
+
+world plugin {
+    import services;
+    use services.{file, output as api-output};
+    import interactions;
+    import wasi:random/random@0.2.0;
+    import wasi:clocks/wall-clock@0.2.0;
+    import wasi:clocks/monotonic-clock@0.2.0;
+
+    record command-request {
+        command: string,
+        arguments: list<tuple<string, string>>,
+        settings: list<tuple<string, string>>,
+        initial-response-ms: option<u64>,
+        preference: option<string>,
+        message: option<string>,
+        personal: option<string>,
+        channel: option<string>,
+        can-manage: bool,
+        mentions-enabled: bool,
+    }
+
+    variant saved-reply {
+        text(string),
+        attachments(list<file>),
+    }
+
+    variant command-response {
+        text(string),
+        attachment(file),
+        preference(tuple<string, string>),
+        save-personal(tuple<string, saved-reply>),
+        save-channel(tuple<string, saved-reply>),
+        mentions(tuple<bool, string>),
+        listen,
+        leave,
+        ignore,
+    }
+
+    export provide: func(operation: string, input: string, settings: list<tuple<string, string>>) -> result<api-output, string>;
+    export complete: func(request: command-request, focused: string) -> result<list<tuple<string, string>>, string>;
+    export manifest: func() -> string;
+    export handle: func(request: command-request) -> result<command-response, string>;
+}

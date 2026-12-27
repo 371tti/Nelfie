@@ -1,0 +1,722 @@
+[
+  {
+    "text": "ヴォ",
+    "consonant": "v",
+    "vowel": "o"
+  },
+  {
+    "text": "ヴェ",
+    "consonant": "v",
+    "vowel": "e"
+  },
+  {
+    "text": "ヴィ",
+    "consonant": "v",
+    "vowel": "i"
+  },
+  {
+    "text": "ヴァ",
+    "consonant": "v",
+    "vowel": "a"
+  },
+  {
+    "text": "ヴ",
+    "consonant": "v",
+    "vowel": "u"
+  },
+  {
+    "text": "ン",
+    "consonant": null,
+    "vowel": "N"
+  },
+  {
+    "text": "ワ",
+    "consonant": "w",
+    "vowel": "a"
+  },
+  {
+    "text": "ロ",
+    "consonant": "r",
+    "vowel": "o"
+  },
+  {
+    "text": "レ",
+    "consonant": "r",
+    "vowel": "e"
+  },
+  {
+    "text": "ル",
+    "consonant": "r",
+    "vowel": "u"
+  },
+  {
+    "text": "リョ",
+    "consonant": "ry",
+    "vowel": "o"
+  },
+  {
+    "text": "リュ",
+    "consonant": "ry",
+    "vowel": "u"
+  },
+  {
+    "text": "リャ",
+    "consonant": "ry",
+    "vowel": "a"
+  },
+  {
+    "text": "リェ",
+    "consonant": "ry",
+    "vowel": "e"
+  },
+  {
+    "text": "リ",
+    "consonant": "r",
+    "vowel": "i"
+  },
+  {
+    "text": "ラ",
+    "consonant": "r",
+    "vowel": "a"
+  },
+  {
+    "text": "ヨ",
+    "consonant": "y",
+    "vowel": "o"
+  },
+  {
+    "text": "ユ",
+    "consonant": "y",
+    "vowel": "u"
+  },
+  {
+    "text": "ヤ",
+    "consonant": "y",
+    "vowel": "a"
+  },
+  {
+    "text": "モ",
+    "consonant": "m",
+    "vowel": "o"
+  },
+  {
+    "text": "メ",
+    "consonant": "m",
+    "vowel": "e"
+  },
+  {
+    "text": "ム",
+    "consonant": "m",
+    "vowel": "u"
+  },
+  {
+    "text": "ミョ",
+    "consonant": "my",
+    "vowel": "o"
+  },
+  {
+    "text": "ミュ",
+    "consonant": "my",
+    "vowel": "u"
+  },
+  {
+    "text": "ミャ",
+    "consonant": "my",
+    "vowel": "a"
+  },
+  {
+    "text": "ミェ",
+    "consonant": "my",
+    "vowel": "e"
+  },
+  {
+    "text": "ミ",
+    "consonant": "m",
+    "vowel": "i"
+  },
+  {
+    "text": "マ",
+    "consonant": "m",
+    "vowel": "a"
+  },
+  {
+    "text": "ポ",
+    "consonant": "p",
+    "vowel": "o"
+  },
+  {
+    "text": "ボ",
+    "consonant": "b",
+    "vowel": "o"
+  },
+  {
+    "text": "ホ",
+    "consonant": "h",
+    "vowel": "o"
+  },
+  {
+    "text": "ペ",
+    "consonant": "p",
+    "vowel": "e"
+  },
+  {
+    "text": "ベ",
+    "consonant": "b",
+    "vowel": "e"
+  },
+  {
+    "text": "ヘ",
+    "consonant": "h",
+    "vowel": "e"
+  },
+  {
+    "text": "プ",
+    "consonant": "p",
+    "vowel": "u"
+  },
+  {
+    "text": "ブ",
+    "consonant": "b",
+    "vowel": "u"
+  },
+  {
+    "text": "フォ",
+    "consonant": "f",
+    "vowel": "o"
+  },
+  {
+    "text": "フェ",
+    "consonant": "f",
+    "vowel": "e"
+  },
+  {
+    "text": "フィ",
+    "consonant": "f",
+    "vowel": "i"
+  },
+  {
+    "text": "ファ",
+    "consonant": "f",
+    "vowel": "a"
+  },
+  {
+    "text": "フ",
+    "consonant": "f",
+    "vowel": "u"
+  },
+  {
+    "text": "ピョ",
+    "consonant": "py",
+    "vowel": "o"
+  },
+  {
+    "text": "ピュ",
+    "consonant": "py",
+    "vowel": "u"
+  },
+  {
+    "text": "ピャ",
+    "consonant": "py",
+    "vowel": "a"
+  },
+  {
+    "text": "ピェ",
+    "consonant": "py",
+    "vowel": "e"
+  },
+  {
+    "text": "ピ",
+    "consonant": "p",
+    "vowel": "i"
+  },
+  {
+    "text": "ビョ",
+    "consonant": "by",
+    "vowel": "o"
+  },
+  {
+    "text": "ビュ",
+    "consonant": "by",
+    "vowel": "u"
+  },
+  {
+    "text": "ビャ",
+    "consonant": "by",
+    "vowel": "a"
+  },
+  {
+    "text": "ビェ",
+    "consonant": "by",
+    "vowel": "e"
+  },
+  {
+    "text": "ビ",
+    "consonant": "b",
+    "vowel": "i"
+  },
+  {
+    "text": "ヒョ",
+    "consonant": "hy",
+    "vowel": "o"
+  },
+  {
+    "text": "ヒュ",
+    "consonant": "hy",
+    "vowel": "u"
+  },
+  {
+    "text": "ヒャ",
+    "consonant": "hy",
+    "vowel": "a"
+  },
+  {
+    "text": "ヒェ",
+    "consonant": "hy",
+    "vowel": "e"
+  },
+  {
+    "text": "ヒ",
+    "consonant": "h",
+    "vowel": "i"
+  },
+  {
+    "text": "パ",
+    "consonant": "p",
+    "vowel": "a"
+  },
+  {
+    "text": "バ",
+    "consonant": "b",
+    "vowel": "a"
+  },
+  {
+    "text": "ハ",
+    "consonant": "h",
+    "vowel": "a"
+  },
+  {
+    "text": "ノ",
+    "consonant": "n",
+    "vowel": "o"
+  },
+  {
+    "text": "ネ",
+    "consonant": "n",
+    "vowel": "e"
+  },
+  {
+    "text": "ヌ",
+    "consonant": "n",
+    "vowel": "u"
+  },
+  {
+    "text": "ニョ",
+    "consonant": "ny",
+    "vowel": "o"
+  },
+  {
+    "text": "ニュ",
+    "consonant": "ny",
+    "vowel": "u"
+  },
+  {
+    "text": "ニャ",
+    "consonant": "ny",
+    "vowel": "a"
+  },
+  {
+    "text": "ニェ",
+    "consonant": "ny",
+    "vowel": "e"
+  },
+  {
+    "text": "ニ",
+    "consonant": "n",
+    "vowel": "i"
+  },
+  {
+    "text": "ナ",
+    "consonant": "n",
+    "vowel": "a"
+  },
+  {
+    "text": "ドゥ",
+    "consonant": "d",
+    "vowel": "u"
+  },
+  {
+    "text": "ド",
+    "consonant": "d",
+    "vowel": "o"
+  },
+  {
+    "text": "トゥ",
+    "consonant": "t",
+    "vowel": "u"
+  },
+  {
+    "text": "ト",
+    "consonant": "t",
+    "vowel": "o"
+  },
+  {
+    "text": "デョ",
+    "consonant": "dy",
+    "vowel": "o"
+  },
+  {
+    "text": "デュ",
+    "consonant": "dy",
+    "vowel": "u"
+  },
+  {
+    "text": "デャ",
+    "consonant": "dy",
+    "vowel": "a"
+  },
+  {
+    "text": "ディ",
+    "consonant": "d",
+    "vowel": "i"
+  },
+  {
+    "text": "デ",
+    "consonant": "d",
+    "vowel": "e"
+  },
+  {
+    "text": "テョ",
+    "consonant": "ty",
+    "vowel": "o"
+  },
+  {
+    "text": "テュ",
+    "consonant": "ty",
+    "vowel": "u"
+  },
+  {
+    "text": "テャ",
+    "consonant": "ty",
+    "vowel": "a"
+  },
+  {
+    "text": "ティ",
+    "consonant": "t",
+    "vowel": "i"
+  },
+  {
+    "text": "テ",
+    "consonant": "t",
+    "vowel": "e"
+  },
+  {
+    "text": "ツォ",
+    "consonant": "ts",
+    "vowel": "o"
+  },
+  {
+    "text": "ツェ",
+    "consonant": "ts",
+    "vowel": "e"
+  },
+  {
+    "text": "ツィ",
+    "consonant": "ts",
+    "vowel": "i"
+  },
+  {
+    "text": "ツァ",
+    "consonant": "ts",
+    "vowel": "a"
+  },
+  {
+    "text": "ツ",
+    "consonant": "ts",
+    "vowel": "u"
+  },
+  {
+    "text": "ッ",
+    "consonant": null,
+    "vowel": "cl"
+  },
+  {
+    "text": "チョ",
+    "consonant": "ch",
+    "vowel": "o"
+  },
+  {
+    "text": "チュ",
+    "consonant": "ch",
+    "vowel": "u"
+  },
+  {
+    "text": "チャ",
+    "consonant": "ch",
+    "vowel": "a"
+  },
+  {
+    "text": "チェ",
+    "consonant": "ch",
+    "vowel": "e"
+  },
+  {
+    "text": "チ",
+    "consonant": "ch",
+    "vowel": "i"
+  },
+  {
+    "text": "ダ",
+    "consonant": "d",
+    "vowel": "a"
+  },
+  {
+    "text": "タ",
+    "consonant": "t",
+    "vowel": "a"
+  },
+  {
+    "text": "ゾ",
+    "consonant": "z",
+    "vowel": "o"
+  },
+  {
+    "text": "ソ",
+    "consonant": "s",
+    "vowel": "o"
+  },
+  {
+    "text": "ゼ",
+    "consonant": "z",
+    "vowel": "e"
+  },
+  {
+    "text": "セ",
+    "consonant": "s",
+    "vowel": "e"
+  },
+  {
+    "text": "ズィ",
+    "consonant": "z",
+    "vowel": "i"
+  },
+  {
+    "text": "ズ",
+    "consonant": "z",
+    "vowel": "u"
+  },
+  {
+    "text": "スィ",
+    "consonant": "s",
+    "vowel": "i"
+  },
+  {
+    "text": "ス",
+    "consonant": "s",
+    "vowel": "u"
+  },
+  {
+    "text": "ジョ",
+    "consonant": "j",
+    "vowel": "o"
+  },
+  {
+    "text": "ジュ",
+    "consonant": "j",
+    "vowel": "u"
+  },
+  {
+    "text": "ジャ",
+    "consonant": "j",
+    "vowel": "a"
+  },
+  {
+    "text": "ジェ",
+    "consonant": "j",
+    "vowel": "e"
+  },
+  {
+    "text": "ジ",
+    "consonant": "j",
+    "vowel": "i"
+  },
+  {
+    "text": "ショ",
+    "consonant": "sh",
+    "vowel": "o"
+  },
+  {
+    "text": "シュ",
+    "consonant": "sh",
+    "vowel": "u"
+  },
+  {
+    "text": "シャ",
+    "consonant": "sh",
+    "vowel": "a"
+  },
+  {
+    "text": "シェ",
+    "consonant": "sh",
+    "vowel": "e"
+  },
+  {
+    "text": "シ",
+    "consonant": "sh",
+    "vowel": "i"
+  },
+  {
+    "text": "ザ",
+    "consonant": "z",
+    "vowel": "a"
+  },
+  {
+    "text": "サ",
+    "consonant": "s",
+    "vowel": "a"
+  },
+  {
+    "text": "ゴ",
+    "consonant": "g",
+    "vowel": "o"
+  },
+  {
+    "text": "コ",
+    "consonant": "k",
+    "vowel": "o"
+  },
+  {
+    "text": "ゲ",
+    "consonant": "g",
+    "vowel": "e"
+  },
+  {
+    "text": "ケ",
+    "consonant": "k",
+    "vowel": "e"
+  },
+  {
+    "text": "グヮ",
+    "consonant": "gw",
+    "vowel": "a"
+  },
+  {
+    "text": "グ",
+    "consonant": "g",
+    "vowel": "u"
+  },
+  {
+    "text": "クヮ",
+    "consonant": "kw",
+    "vowel": "a"
+  },
+  {
+    "text": "ク",
+    "consonant": "k",
+    "vowel": "u"
+  },
+  {
+    "text": "ギョ",
+    "consonant": "gy",
+    "vowel": "o"
+  },
+  {
+    "text": "ギュ",
+    "consonant": "gy",
+    "vowel": "u"
+  },
+  {
+    "text": "ギャ",
+    "consonant": "gy",
+    "vowel": "a"
+  },
+  {
+    "text": "ギェ",
+    "consonant": "gy",
+    "vowel": "e"
+  },
+  {
+    "text": "ギ",
+    "consonant": "g",
+    "vowel": "i"
+  },
+  {
+    "text": "キョ",
+    "consonant": "ky",
+    "vowel": "o"
+  },
+  {
+    "text": "キュ",
+    "consonant": "ky",
+    "vowel": "u"
+  },
+  {
+    "text": "キャ",
+    "consonant": "ky",
+    "vowel": "a"
+  },
+  {
+    "text": "キェ",
+    "consonant": "ky",
+    "vowel": "e"
+  },
+  {
+    "text": "キ",
+    "consonant": "k",
+    "vowel": "i"
+  },
+  {
+    "text": "ガ",
+    "consonant": "g",
+    "vowel": "a"
+  },
+  {
+    "text": "カ",
+    "consonant": "k",
+    "vowel": "a"
+  },
+  {
+    "text": "オ",
+    "consonant": null,
+    "vowel": "o"
+  },
+  {
+    "text": "エ",
+    "consonant": null,
+    "vowel": "e"
+  },
+  {
+    "text": "ウォ",
+    "consonant": "w",
+    "vowel": "o"
+  },
+  {
+    "text": "ウェ",
+    "consonant": "w",
+    "vowel": "e"
+  },
+  {
+    "text": "ウィ",
+    "consonant": "w",
+    "vowel": "i"
+  },
+  {
+    "text": "ウ",
+    "consonant": null,
+    "vowel": "u"
+  },
+  {
+    "text": "イェ",
+    "consonant": "y",
+    "vowel": "e"
+  },
+  {
+    "text": "イ",
+    "consonant": null,
+    "vowel": "i"
+  },
+  {
+    "text": "ア",
+    "consonant": null,
+    "vowel": "a"
+  }
+]

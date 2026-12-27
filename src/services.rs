@@ -1,0 +1,296 @@
+//! A trusted gateway describes operations. Guests never choose an origin, headers or file type.
+use anyhow::{Context, Result, bail, ensure};
+use reqwest::{Client, Response, StatusCode, Url, header};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, net::IpAddr, sync::Arc, time::Duration};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+pub const MAX_FILE: usize = 16 << 20;
+pub(crate) const MAX_JSON: usize = 1 << 20;
+
+#[derive(Deserialize, Serialize)]
+pub struct Operation {
+    pub description: String,
+    #[serde(default)]
+    pub autocomplete: bool,
+    conflict: Option<String>,
+    media: String,
+    filename: Option<String>,
+}
+
+pub type Catalog = BTreeMap<String, Operation>;
+
+pub struct Services {
+    client: Client,
+    origin: Url,
+    token: String,
+    pub operations: Catalog,
+    files: Arc<Semaphore>,
+}
+
+pub struct Attachment {
+    pub filename: String,
+    pub media: String,
+    pub bytes: Vec<u8>,
+    // Reserve the full maximum until the response body has been sent or dropped.
+    _slots: [OwnedSemaphorePermit; 2],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Destination {
+    Attachment(usize),
+    Playback,
+}
+
+pub struct Playback {
+    pub(crate) pcm: crate::wav::PcmStream,
+    _slots: [OwnedSemaphorePermit; 2],
+}
+
+// Same opaque WIT handle, different consumers selected by the host.
+pub enum File {
+    Attachment(Attachment),
+    Playback(Playback),
+}
+
+impl AsRef<[u8]> for Attachment {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+pub enum Data {
+    Json(String),
+    File(File),
+}
+
+// Only locally generated messages are passed to Discord.
+#[derive(Debug)]
+pub struct UserError(pub String);
+impl std::fmt::Display for UserError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for UserError {}
+
+pub fn valid_operation(id: &str) -> bool {
+    let mut parts = id.split('.');
+    parts.next() == Some("official")
+        && parts.clone().count() == 2
+        && parts.all(crate::runtime::valid_id)
+}
+
+pub(crate) async fn body(mut response: Response, max: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            chunk.len() <= max - bytes.len(),
+            UserError("公式 API の応答がサイズ上限を超えました。".into())
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+impl Services {
+    pub async fn connect(url: &str, token: String) -> Result<Self> {
+        let origin = Url::parse(url)?;
+        let local = origin.host_str().is_some_and(|host| {
+            host.trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        });
+        ensure!(
+            (origin.scheme() == "https" || (origin.scheme() == "http" && local))
+                && origin.username().is_empty()
+                && origin.password().is_none()
+                && origin.path() == "/"
+                && origin.query().is_none()
+                && origin.fragment().is_none(),
+            "公式 API には HTTPS またはループバック IP の HTTP オリジンを指定してください"
+        );
+        ensure!(
+            token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
+            "公式 API の資格情報が不正です"
+        );
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(Duration::from_secs(35))
+            .timeout(Duration::from_secs(35))
+            .build()?;
+        let response = client
+            .get(origin.join("v1/operations")?)
+            .bearer_auth(&token)
+            .send()
+            .await?;
+        ensure!(
+            response.status() == StatusCode::OK,
+            "公式 API の操作一覧を取得できません ({})",
+            response.status()
+        );
+        let operations: Catalog = serde_json::from_slice(&body(response, 65536).await?)?;
+        for (name, op) in &operations {
+            ensure!(
+                valid_operation(name) && !op.description.trim().is_empty(),
+                "公式 API の操作定義が不正です"
+            );
+            if let Some(file) = &op.filename {
+                ensure!(
+                    (1..=100).contains(&file.len())
+                        && !file.starts_with('.')
+                        && file
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+                        && op.media.contains('/')
+                        && op
+                            .media
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric()
+                                || matches!(c, b'.' | b'+' | b'-' | b'/')),
+                    "公式 API の添付形式が不正です"
+                );
+            } else {
+                ensure!(
+                    op.media == "application/json",
+                    "公式 API のデータ形式が不正です"
+                );
+            }
+        }
+        Ok(Self {
+            client,
+            origin,
+            token,
+            operations,
+            files: Arc::new(Semaphore::new(4)),
+        })
+    }
+
+    pub(crate) async fn call(
+        &self,
+        guild: u64,
+        plugin: &str,
+        name: &str,
+        input: String,
+        destination: Destination,
+        plugin_files: &Arc<Semaphore>,
+    ) -> Result<Data> {
+        let op = self.operations.get(name).context("未提供の操作です")?;
+        ensure!(
+            input.len() <= 65536 && serde_json::from_str::<serde_json::Value>(&input)?.is_object(),
+            "公式 API の入力が不正です"
+        );
+        let file = if let Some(filename) = &op.filename {
+            ensure!(
+                !matches!(destination, Destination::Attachment(0)),
+                UserError("この操作ではファイルを添付できません。".into())
+            );
+            ensure!(
+                !matches!(destination, Destination::Playback) || op.media == "audio/wav",
+                "VC では音声ファイルだけを再生できます"
+            );
+            let reserve = |slots: &Arc<Semaphore>| {
+                slots
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| UserError("添付処理が混み合っています。".into()))
+            };
+            Some((filename, [reserve(&self.files)?, reserve(plugin_files)?]))
+        } else {
+            None
+        };
+        let playback = file.is_some() && matches!(destination, Destination::Playback);
+        let request = self
+            .client
+            .post(self.origin.join(&format!("v1/call/{name}"))?)
+            .bearer_auth(&self.token)
+            .header(
+                header::ACCEPT,
+                if playback { "audio/L16" } else { &op.media },
+            )
+            .header("x-nelfie-guild", guild)
+            .header("x-nelfie-plugin", plugin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(input);
+        // The bounded playback queue drains at real time, which can outlast
+        // the synthesis deadline. Limit idle reads independently of duration.
+        let response = if playback {
+            request.timeout(crate::wav::PLAYBACK_LIMIT)
+        } else {
+            request
+        }
+        .send()
+        .await?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::TOO_MANY_REQUESTS => {
+                let wait = response
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok());
+                return Err(UserError(match wait {
+                    Some(n) => {
+                        format!("公式 API の利用枠を超えました。{n} 秒後に再試行してください。")
+                    }
+                    None => "公式 API が混み合っています。時間をおいてお試しください。".into(),
+                })
+                .into());
+            }
+            StatusCode::PAYLOAD_TOO_LARGE => {
+                return Err(UserError("入力または出力が上限を超えました。".into()).into());
+            }
+            StatusCode::CONFLICT => {
+                return Err(UserError(
+                    op.conflict
+                        .clone()
+                        .unwrap_or_else(|| "この入力と出力形式は組み合わせられません。".into()),
+                )
+                .into());
+            }
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                return Err(UserError(
+                    "入力を処理できません。内容や構文を確認してください。".into(),
+                )
+                .into());
+            }
+            status => bail!("公式 API の呼び出しに失敗しました ({status})"),
+        }
+        if playback {
+            let (_, slots) = file.unwrap();
+            return Ok(Data::File(File::Playback(Playback {
+                pcm: crate::wav::PcmStream::open(response)?,
+                _slots: slots,
+            })));
+        }
+        ensure!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|m| m.split(';').next())
+                == Some(op.media.as_str()),
+            "公式 API の応答形式が一致しません"
+        );
+        if let Some((filename, slot)) = file {
+            let Destination::Attachment(max_file) = destination else {
+                unreachable!()
+            };
+            let bytes = body(response, max_file.min(MAX_FILE)).await?;
+            ensure!(!bytes.is_empty(), "添付が空です");
+            Ok(Data::File(File::Attachment(Attachment {
+                filename: filename.clone(),
+                media: op.media.clone(),
+                bytes,
+                _slots: slot,
+            })))
+        } else {
+            Ok(Data::Json(String::from_utf8(
+                body(response, MAX_JSON).await?,
+            )?))
+        }
+    }
+}

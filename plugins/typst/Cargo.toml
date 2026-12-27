@@ -1,0 +1,12 @@
+[package]
+name = "typst"
+version = "0.1.0"
+edition = "2024"
+description = "Typst のソースから PNG 画像または PDF を作成します。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+serde_json = "1"

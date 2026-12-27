@@ -1,0 +1,6 @@
+package wasi:random@0.2.0;
+
+// Only the scalar operation is linked by the host.
+interface random {
+    get-random-u64: func() -> u64;
+}

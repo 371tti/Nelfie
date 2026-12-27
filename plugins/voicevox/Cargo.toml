@@ -1,0 +1,12 @@
+[package]
+name = "voicevox"
+version = "0.1.0"
+edition = "2024"
+description = "公式 VOICEVOX で話者一覧と音声合成を提供します。読み上げには voice-channel を導入してください。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+serde_json = "1"

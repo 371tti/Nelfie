@@ -1,0 +1,1616 @@
+const $ = selector => document.querySelector(selector)
+const registryPage = location.pathname === '/registry'
+const pluginId = location.pathname.split('/')[4]
+const dialog = $('#dialog')
+const content = $('#content')
+const search = $('#search')
+const filter = $('#filter')
+const apiFilter = $('#api-filter')
+const selectedVersions = new Map()
+const upload = $('#upload')
+const moderation = registryPage && new URLSearchParams(location.search).has('moderate')
+let me
+let writable
+let guild
+let revision
+let installed
+let maxPermissionLevel
+let packages
+const base = () => '/api/guilds/' + guild.id
+function destination(id) {
+  if (!registryPage) return '/guilds/' + id
+  const params = new URLSearchParams(location.search)
+  params.set('guild', id)
+  return '/registry?' + params
+}
+
+function el(tag, className, ...items) {
+  const node = document.createElement(tag)
+  node.className = className
+  node.append(...items)
+  return node
+}
+
+function button(label, action, style = 'secondary') {
+  const node = el('button', 'ui-button-' + style, label)
+  node.type = 'button'
+  node.addEventListener('click', action)
+  return node
+}
+
+async function api(path, data, headers = {}) {
+  if (data !== undefined && path.startsWith('/api/guilds/')) headers['If-Match'] = '"' + revision + '"'
+  const zip = data instanceof File
+  const response = await fetch(path, data === undefined ? {} : {
+    method: 'POST',
+    headers: {...headers, 'X-Nelfie': '1', 'Content-Type': zip ? 'application/zip' : 'application/json'},
+    body: zip ? data : JSON.stringify(data)
+  })
+  if (response.status === 401) {
+    dialog.close()
+    $('#workspace').hidden = true
+    $('#welcome').hidden = false
+    const error = await response.json()
+    $('#login').hidden = Boolean(error.local_login)
+    const message = error.local_login ? error.error : '管理する Guild を選ぶにはログインしてください。'
+    $('#session').textContent = message
+    throw Error(message)
+  }
+  const attachment = response.headers.get('content-disposition')?.match(/^attachment; filename=([a-zA-Z0-9._-]+)$/)
+  if (response.ok && attachment) {
+    const blob = await response.blob()
+    return new File([blob], attachment[1], {type: blob.type})
+  }
+  const body = await response.text()
+  if (!response.ok) {
+    const failure = response.headers.get('content-type')?.includes('application/json')
+      ? JSON.parse(body) : {error: body}
+    const error = Error(failure.error || 'リクエストに失敗しました（' + response.status + '）')
+    if (failure.retry_at) error.message += ' 次に送信できるのは ' + new Date(failure.retry_at * 1000).toLocaleString('ja-JP') + ' です。'
+    error.field = failure.field
+    throw error
+  }
+  return body && JSON.parse(body)
+}
+
+function feedback(node, message, error = false) {
+  node.className = message ? 'ui-alert ui-state--' + (error ? 'warning' : 'success') : ''
+  node.textContent = message
+}
+
+// Keep each failure beside the action that can be retried.
+function action(label, submit, style = 'primary') {
+  const send = el('button', 'ui-button-' + style, label)
+  send.type = 'submit'
+  const output = el('output', '')
+  let downloadUrl
+  const form = el('form', 'layout-stack', el('div', 'form-actions', send), output)
+  form.addEventListener('submit', async event => {
+    event.preventDefault()
+    const busy = dialog.open ? dialog : $('#management')
+    busy.inert = true
+    feedback($('#status'), '')
+    send.textContent = '処理中…'
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl)
+    feedback(output, '')
+    try {
+      const result = await submit()
+      if (result instanceof Blob) {
+        downloadUrl = URL.createObjectURL(result)
+        const link = el('a', 'ui-button-secondary', result.name + ' をダウンロード')
+        link.href = downloadUrl
+        link.download = result.name
+        if (result.type === 'image/png' || result.type === 'audio/wav') {
+          const preview = el(result.type === 'image/png' ? 'img' : 'audio', 'command-preview')
+          if (preview instanceof HTMLAudioElement) preview.controls = true
+          else preview.alt = result.name
+          preview.src = downloadUrl
+          output.append(preview)
+        }
+        output.append(link)
+      } else if (result) feedback(output, result)
+    } catch (error) {
+      const field = error.field && form.elements.namedItem('field-' + error.field)
+      if (field) {
+        busy.inert = false
+        field.setCustomValidity(error.message)
+        field.reportValidity()
+      } else {
+        feedback(output, error.message, true)
+        output.scrollIntoView({block: 'nearest'})
+      }
+    } finally {
+      busy.inert = false
+      send.textContent = label
+    }
+  })
+  return form
+}
+
+dialog.addEventListener('cancel', event => {
+  if (dialog.inert) event.preventDefault()
+})
+$('#close').onclick = () => dialog.close()
+dialog.onclose = () => {
+  for (const link of content.querySelectorAll('a[download]')) URL.revokeObjectURL(link.href)
+  content.replaceChildren()
+}
+
+function showDialog(title, ...items) {
+  $('#title').textContent = title
+  content.replaceChildren(...items)
+  if (!dialog.open) dialog.showModal()
+  else $('#title').focus()
+  content.scrollTop = 0
+}
+
+async function change(path, data, message, headers) {
+  await api(base() + path, data, headers)
+  if (dialog.open) dialog.close()
+  if (path.endsWith('/remove')) {
+    location.replace($('#guild-link').href)
+    return
+  }
+  await loadGuild()
+  feedback($('#status'), message)
+  $('#status').scrollIntoView({block: 'nearest'})
+}
+
+let formId = 0
+
+function editor(fields, save, groups, commandName) {
+  const command = !groups
+  const readers = []
+  const form = action(command ? '実行' : '設定を保存', () => {
+    const values = Object.create(null)
+    for (const read of readers) read(values)
+    return save(values)
+  })
+  const rows = el('div', 'layout-stack gap-0')
+  if (!command) {
+    form.id = 'settings'
+    const bar = form.firstElementChild
+    const undo = button('変更を戻す', () => manage(installed.find(p => p.id === pluginId)), 'quiet')
+    undo.hidden = true
+    bar.firstElementChild.before(undo)
+    bar.className = 'save-bar layout-cluster x-between'
+    bar.prepend(el('small', '', '保存すると、このプラグインに設定が反映されます。'))
+    form.oninput = () => {
+      feedback($('#status'), '')
+      bar.classList.add('dirty')
+      undo.hidden = false
+      $('#page-actions .ui-switch-input').disabled = true
+      bar.querySelector('small').textContent = '未保存の変更があります。'
+    }
+  }
+  form.prepend(rows)
+  const sections = new Map()
+  for (const field of fields) {
+    const key = command ? field.name : field.key
+    const parts = key.split('.')
+    const leaf = parts.pop()
+    let parent = rows
+    let path = ''
+    for (const part of parts) {
+      path = path ? path + '.' + part : part
+      if (!sections.has(path)) {
+        const title = /^\d+$/.test(part) ? '項目 ' + (Number(part) + 1)
+          : Object.hasOwn(groups, path) ? groups[path] : part
+        const section = el('fieldset', 'layout-stack gap-0', el('legend', '', title))
+        parent.append(section)
+        sections.set(path, section)
+      }
+      parent = sections.get(path)
+    }
+    const options = field.choices?.length ? field.choices : command && field.kind === 'boolean' && !field.required
+      ? [['オン', 'true'], ['オフ', 'false']] : null
+    const multiline = command && field.kind === 'string' && !options && !field.autocomplete
+    const input = document.createElement(options ? 'select' : multiline ? 'textarea' : 'input')
+    input.name = 'field-' + key
+    const label = el('label', '')
+    const controls = el('div', 'layout-stack gap-half', label)
+    const description = el('div', 'field-caption', field.description || leaf)
+    const limits = []
+    if (field.min != null) limits.push(field.min + ' 以上')
+    if (field.max != null) limits.push(field.max + ' 以下')
+    if (field.kind === 'integer') limits.push('整数')
+    if (limits.length) description.append(el('small', '', limits.join(' ・ ')))
+    if (field.pattern) description.append(el('small', '', '入力形式 ', el('code', '', field.pattern)))
+    description.id = 'help-' + formId++
+    const warning = el('small', 'field-error')
+    warning.id = 'error-' + description.id
+    input.setAttribute('aria-describedby', description.id + ' ' + warning.id)
+    input.oninvalid = () => {
+      input.setAttribute('aria-invalid', 'true')
+      warning.textContent = input.validationMessage
+    }
+    input.oninput = () => {
+      input.setCustomValidity('')
+      input.removeAttribute('aria-invalid')
+      warning.textContent = ''
+    }
+    parent.append(el('div', 'layout-form-row', description, controls))
+    const labelName = /^\d+$/.test(leaf) ? '項目 ' + (Number(leaf) + 1) : leaf
+    const name = labelName + (field.required ? '（必須）' : '')
+    if (options) {
+      input.required = field.required
+      input.add(new Option(field.required ? '選択してください' : '既定値を使う', ''))
+      for (const [title, value] of options) input.add(new Option(title, value))
+      label.className = 'ui-field'
+      label.append(el('span', '', name), input)
+      controls.append(warning)
+      readers.push(values => { if (input.value) values[key] = input.value })
+      continue
+    }
+    if (field.kind === 'boolean') {
+      switchControl(label, input, field.value === 'true', name)
+      readers.push(values => values[key] = String(input.checked))
+      continue
+    }
+    const secret = field.kind === 'secret'
+    if (multiline) {
+      input.rows = 3
+      input.maxLength = 6000
+    } else input.type = secret ? 'password' : ['number', 'integer'].includes(field.kind) ? 'number' : 'text'
+    if (field.kind === 'number') input.step = 'any'
+    if (field.min_length != null) input.minLength = field.min_length
+    if (field.max_length != null) input.maxLength = field.max_length
+    if (field.autocomplete) {
+      const list = el('datalist', '')
+      list.id = 'choices-' + description.id
+      controls.append(list)
+      input.setAttribute('list', list.id)
+      input.autocomplete = 'off'
+      let timer, version = 0
+      const suggest = () => {
+        clearTimeout(timer)
+        const id = ++version
+        list.replaceChildren()
+        timer = setTimeout(async () => {
+          if (document.activeElement !== input) return
+          const args = Object.create(null)
+          for (const read of readers) read(args)
+          args[key] = input.value
+          try {
+            const results = await api(base() + '/complete', {command: commandName, arguments: args, focused: key})
+            if (version === id) list.replaceChildren(...results.map(([name, value]) => new Option(name, value)))
+          } catch (error) {
+            if (version === id) warning.textContent = error.message
+          }
+        }, 160)
+      }
+      input.addEventListener('focus', suggest)
+      input.addEventListener('input', suggest)
+    }
+    for (const attr of ['min', 'max']) {
+      if (field[attr] != null) input[attr] = field[attr]
+    }
+    if (secret) input.autocomplete = 'new-password'
+    else input.value = field.value ?? ''
+    input.placeholder = ' '
+    input.required = field.required && !(secret && field.configured)
+    label.className = 'ui-field'
+    label.append(el('span', '', name), input)
+    controls.append(warning)
+    let remove
+    if (secret) {
+      controls.append(el('small', '', field.configured ? '設定済み。空欄で現在の値を維持します。' : '未設定。保存後に値を表示することはできません。'))
+      if (field.configured && !field.required) {
+        remove = document.createElement('input')
+        remove.type = 'checkbox'
+        remove.onchange = () => {
+          input.disabled = remove.checked
+          input.oninput()
+        }
+        controls.append(el('label', '', remove, ' 保存時に削除'))
+      }
+    }
+    readers.push(values => {
+      if (remove?.checked) values[key] = ''
+      else if (input.value || (!secret && !command)) values[key] = input.value
+    })
+  }
+  return form
+}
+
+function sourceLabel({source}) {
+  return source ? '公開者　' + source.publisher + '　配布元　' + source.registry : 'ローカルパッケージ'
+}
+
+const operations = new Map([
+  ['api.optional', {label: 'API 連携', title: '任意 API の利用', description: '管理者が選んだ任意 API の一覧を取得し、1 回の実行で最大 8 回呼び出す'}],
+  ['discord.typing', {title: '入力中の表示', description: 'メンションへの返信を準備している間、元のチャンネルに入力中と表示する'}],
+  ['discord.voice', {label: 'VC 接続', title: 'ボイスチャンネルへの参加', description: '実行者がいる VC に参加し、音声を再生・停止する'}],
+  ['discord.messages.read', {title: '投稿の読み取り', description: 'VC 接続中に呼び出し元チャンネルの投稿本文を受け取る'}],
+  ['storage.personal', {label: 'データ保存', title: '個人の会話データ', description: '本人とチャンネルごとに個人の会話データを読み書きする'}],
+  ['storage.channel', {label: 'データ保存', title: 'チャンネルの共有データ', description: '実行したチャンネルの共有データを読み書きする'}],
+  ['discord.mentions', {label: 'メンション受信', title: 'メンションへの応答', description: '有効にしたチャンネルで Bot へのメンションを受け取り、元の投稿に返信する'}],
+  ['http.openai.responses', {label: 'OpenAI 送信', title: 'OpenAI への送信', description: '入力と会話履歴を api.openai.com/v1/responses に送信する（設定した API キーの利用料金が発生します）'}],
+  ['user.settings', {label: 'データ保存', title: '個人設定の保存', description: 'この Guild の利用者ごとにプラグインの個人設定を保存する'}],
+  ['discord.buttons', {label: 'ボタン', title: 'ボタン操作の受付', description: '応答にボタンを表示し、クリックを受け取る'}],
+  ['discord.forms', {label: 'フォーム', title: 'フォーム入力の受付', description: 'フォームを開き、送信した人の入力を受け取る'}],
+])
+
+function levelBadge({level, scopes}, prefix = '') {
+  const labels = new Set()
+  for (const [id, rank] of Object.entries(scopes)) {
+    if (rank !== level) continue
+    const operation = operations.get(id)
+    labels.add(id.includes('/') ? 'API 連携' : operation?.label ?? operation?.title ?? id)
+  }
+  if (!labels.size) labels.add(level === 0 ? '基本' : 'API 提供')
+  return el('span', 'ui-badge' + (level === 3 ? ' ui-state--warning' : ''),
+    prefix + 'L' + level + ' ' + [...labels].join('・'))
+}
+
+// Follow only the requested operation. The provider's other endpoints can have
+// unrelated permissions, including external access.
+function apiRoute(id, name) {
+  const steps = new Map()
+  const scopes = {}
+  function visit(id, op) {
+    const provider = installed.find(p => p.id === id)
+    const key = id + ' / ' + op
+    if (!provider || steps.has(key)) return
+    const [api, method] = op.split('.')
+    const endpoint = provider.provides.find(p => p.name === op ||
+      (p.implements === api && p.name.split('.')[1] === method))
+    if (!endpoint) return
+    steps.set(key, {provider, endpoint, op})
+    for (const use of endpoint.uses) {
+      scopes[use] = provider.permissions.scopes[use]
+      if (use.includes('/')) visit(provider.providers[use.split('.')[0]], use)
+    }
+  }
+  visit(id, name)
+  return {level: Math.max(1, ...Object.values(scopes)), scopes, steps: [...steps.values()]}
+}
+
+function permission(plugin, scope, providers = plugin.providers, showUsage = true) {
+  const info = el('span', 'layout-stack permission-info')
+  if (showUsage) {
+    const from = plugin.commands.filter(c => c.uses?.includes(scope)).map(c => '/' + c.name)
+    for (const op of plugin.provides ?? []) if (op.uses.includes(scope)) from.push(op.name)
+    if (from.length) info.append(el('small', 'layout-cluster permission-usage', '使用箇所',
+      ...from.map(name => el('code', '', name))))
+  }
+  if (!scope.includes('/')) {
+    const operation = operations.get(scope)
+    const heading = el('span', 'layout-cluster gap-half', el('strong', '', operation?.title ?? scope))
+    if (operation?.title) heading.append(el('small', '', scope))
+    if (operation) info.prepend(el('span', '', operation.description))
+    info.prepend(heading)
+    if (scope === 'api.optional') {
+      for (const name of Object.keys(plugin.api_grants ?? {})) {
+        const route = apiRoute(name.split('/')[0], name)
+        info.append(el('span', 'layout-cluster gap-half', el('code', '', name),
+          levelBadge(route, '呼び出し先 '), plugin.available_apis.includes(name) ? '' : '停止中'))
+      }
+    }
+    return info
+  }
+  const route = apiRoute(providers?.[scope.split('.')[0]], scope)
+  const chain = el('span', 'layout-stack gap-half')
+  for (const {provider, endpoint, op} of route.steps) {
+    const stepInfo = el('span', 'layout-stack gap-half',
+      el('small', '', '提供元　' + provider.id + ' v' + provider.version +
+        '　' + (provider.source?.publisher ?? 'ローカル')))
+    if (endpoint.name !== scope) stepInfo.prepend(el('strong', '', endpoint.name))
+    if (endpoint.name !== op) stepInfo.append(el('small', '', '互換 API　' + op))
+    chain.append(stepInfo)
+    for (const use of endpoint.uses) {
+      if (!use.includes('/')) stepInfo.append(el('span', '', operations.get(use)?.description ?? use))
+    }
+  }
+  info.prepend(el('span', 'layout-cluster gap-half', el('strong', '', scope),
+    route.steps.length ? levelBadge(route, '呼び出し先 ') : el('small', '', '提供元が未選択です')), chain)
+  return info
+}
+
+function requiredOperations(req) {
+  return Object.entries(req.operations)
+    .map(([name, kind]) => name + ' → ' + (kind === 'json' ? 'JSON' : 'ファイル')).join('、')
+    + (req.plugin ? '　' + req.plugin + ' ' + req.version : '')
+}
+
+function providerUrl(id, req) {
+  const params = new URLSearchParams({guild: guild.id, for: id, api: req.api})
+  for (const [name, kind] of Object.entries(req.operations)) params.append(kind, name)
+  if (req.plugin) {
+    params.set('plugin', req.plugin)
+    params.set('version', req.version)
+  }
+  return '/registry?' + params
+}
+
+function providerSearch(params) {
+  const operations = Object.create(null)
+  for (const kind of ['json', 'file']) {
+    for (const name of params.getAll(kind)) {
+      if (Object.hasOwn(operations, name)) throw Error('API の操作名が重複しています。')
+      operations[name] = kind
+    }
+  }
+  return {id: params.get('for'), requirement: {
+    api: params.get('api'), operations, plugin: params.get('plugin'), version: params.get('version')
+  }}
+}
+
+function providerFields(plugin, current, submit) {
+  const fields = el('section', 'layout-stack', el('h3', '', '必須 API の提供元'))
+  const selects = new Map()
+  const values = () => Object.fromEntries([...selects].map(([api, input]) => [api, input.value]))
+  const {id, requires} = plugin
+  submit.disabled = true
+  async function load() {
+    const message = el('small', '', '利用できる提供元を確認中…')
+    fields.append(message)
+    try {
+      const candidates = await api(base() + '/providers', {id, requires})
+      message.remove()
+      for (const req of requires) {
+        const link = el('a', '', '条件を満たすプラグインを探す')
+        link.href = providerUrl(id, req)
+        const info = el('small', '', requiredOperations(req))
+        if (!candidates[req.api].length) {
+          fields.append(el('div', 'ui-alert ui-state--warning',
+            el('div', 'layout-stack gap-half', el('strong', '', req.api), info,
+              el('p', '', 'この API の提供元を先に導入し、有効にしてください。'),
+              el('div', '', link))))
+          continue
+        }
+        const input = el('select', '')
+        input.required = true
+        input.add(new Option('提供元を選択してください', ''))
+        for (const name of candidates[req.api]) {
+          const target = installed.find(p => p.id === name)
+          if (!target) throw Error('導入状況が変わりました。再読み込みしてください。')
+          input.add(new Option(name + ' v' + target.version + '　' + (target.source?.publisher ?? 'ローカル'), name))
+        }
+        if (candidates[req.api].includes(current?.[req.api])) input.value = current[req.api]
+        const label = el('label', 'ui-field', el('span', '', req.api), input)
+        link.textContent = 'ほかの提供元を探す'
+        fields.append(el('div', 'layout-stack gap-half', label,
+          el('div', 'layout-cluster x-between gap-half', info, el('small', '', link))))
+        selects.set(req.api, input)
+      }
+      if (selects.size === requires.length) submit.disabled = false
+      else submit.before(el('small', '', '提供元の有効化が必要です'))
+    } catch (error) {
+      message.remove()
+      fields.append(el('p', 'ui-alert ui-state--warning', error.message))
+    }
+  }
+  load()
+  return {fields, values}
+}
+
+function editProviders(plugin) {
+  const next = el('button', 'ui-button-primary', '連携を確認')
+  const {fields, values} = providerFields(plugin, plugin.providers, next)
+  const form = el('form', 'layout-stack', fields, el('div', 'form-actions', next))
+  const show = () => showDialog('提供元の変更', pluginContext(plugin), form)
+  form.onsubmit = event => {
+    event.preventDefault()
+    const providers = values()
+    confirmPermissions(plugin, sourceLabel(plugin), Object.keys(plugin.permissions.scopes).filter(s => s.includes('/')), '変更',
+      () => change('/plugins/' + plugin.id + '/providers', {values: providers}, '提供元を変更しました。'), show, providers)
+  }
+  show()
+}
+
+function apiDetails(op) {
+  return el('details', '', el('summary', '', '入出力の定義'),
+    el('pre', '', JSON.stringify({parameters: op.parameters, output: op.output, result: op.result}, null, 2)))
+}
+
+function optionalApis(plugin) {
+  const approved = Object.keys(plugin.api_grants)
+  const available = new Set(plugin.available_apis)
+  const section = el('section', 'layout-stack gap-half', el('h2', 'ui-heading-title', '任意 API'),
+    el('small', '', '許可した操作だけを実行できます。提供元が停止しても、このプラグインは動作を続けます。'))
+  const active = approved.filter(id => available.has(id))
+  section.append(el('p', '', active.length ? active.join('、') : '利用中の任意 API はありません。'))
+  const inactive = approved.filter(id => !available.has(id))
+  if (inactive.length) section.append(el('small', '', '現在利用できません　' + inactive.join('、')))
+  if (!approved.length && !available.size) {
+    section.append(el('small', '', '任意 API を公開するプラグインを有効化すると、ここで選べます。'))
+    return section
+  }
+  section.append(el('div', '', button('任意 API の許可を変更', () => {
+    const fields = el('div', 'layout-stack api-options')
+    const choices = new Map()
+    for (const name of new Set([...available, ...approved])) {
+      const [id] = name.split('/')
+      const provider = installed.find(p => p.id === id)
+      const op = provider.provides.find(op => op.name === name)
+      const box = el('input', '')
+      box.type = 'checkbox'
+      box.checked = approved.includes(name)
+      const label = el('label', 'dialog-choice', box,
+        el('span', 'layout-stack gap-half',
+          el('span', 'layout-cluster gap-half', el('strong', '', name),
+            el('span', 'ui-badge', op.output === 'json' ? 'JSON' : 'ファイル'),
+            levelBadge(apiRoute(id, name), '呼び出し先 ')),
+          el('span', '', op.description)))
+      const row = el('section', 'ui-panel layout-stack', label,
+        el('small', '', '提供元　' + provider.id + ' v' + provider.version + '　' + sourceLabel(provider)))
+      if (!available.has(name)) row.append(el('p', 'ui-alert ui-state--warning', '現在は停止中です。チェックを外すと許可を取り消します。'))
+      if (op.uses.length) row.append(el('div', 'layout-stack gap-half', el('strong', '', '呼び出し先の権限'),
+        ...op.uses.map(scope => permission(provider, scope, provider.providers, false))))
+      row.append(apiDetails(op))
+      fields.append(row)
+      choices.set(name, {box, digest: provider.digest})
+    }
+    const save = action('許可を保存', () => {
+      const values = Object.create(null)
+      for (const [name, {box, digest}] of choices) if (box.checked) values[name] = digest
+      return change('/plugins/' + plugin.id + '/apis', {values}, '任意 API の許可を更新しました。')
+    })
+    save.prepend(fields)
+    showDialog('任意 API の許可', pluginContext(plugin),
+      el('div', 'layout-stack gap-half', el('h3', '', '利用を許可する操作（最大 16 件）'),
+        el('p', '', '選んだ提供元に入力が渡り、結果が ' + plugin.id + ' に返ります。外部送信の権限も確認してください。')), save)
+  })))
+  return section
+}
+
+function dependencies(plugin) {
+  const section = el('section', 'layout-stack gap-half', el('h2', 'ui-heading-title', '必須 API'),
+    el('small', '', '提供元が停止すると、このプラグインも停止します。復旧後に手動で有効化してください。'))
+  for (const req of plugin.requires) {
+    const {api} = req
+    const target = installed.find(p => p.id === plugin.providers[api])
+    const row = el('div', 'layout-cluster x-between', el('code', '', api))
+    if (target) {
+      const label = el('a', '', target.id + ' v' + target.version + (target.enabled ? '' : '（無効）'))
+      label.href = manageLink(target).href
+      row.append(label)
+    } else row.append('未選択')
+    section.append(row, el('small', '', requiredOperations(req)))
+  }
+  section.append(el('div', '', button('提供元を変更', () => editProviders(plugin))))
+  return section
+}
+
+function affectedPlugins(id) {
+  const affected = new Set([id])
+  for (const target of affected) {
+    for (const p of installed) {
+      if (p.enabled && Object.values(p.providers ?? {}).includes(target)) affected.add(p.id)
+    }
+  }
+  affected.delete(id)
+  return [...affected]
+}
+
+function availability(plugin) {
+  if (plugin.availability === 'level_exceeded') return 'Bot の権限上限 L' + maxPermissionLevel + ' を超過'
+  if (plugin.availability === 'official_only') return '公式ホスト限定'
+  if (plugin.availability === 'unsupported') return '必要な API が未設定'
+  if (plugin.availability === 'rejected') return '審査で却下'
+  if (plugin.availability === 'pending_review') return '公式審査待ち'
+  if (plugin.availability !== 'available') return '提供不可'
+  return ''
+}
+
+function openForm(modal, render) {
+  const inputs = modal.fields.map(field => {
+    const input = document.createElement('input')
+    input.type = 'text'
+    input.required = field.required
+    input.maxLength = 4000
+    input.placeholder = ' '
+    input.name = 'field-' + field.name
+    return el('label', 'ui-field', el('span', '', field.description + (field.required ? '（必須）' : '')), input)
+  })
+  const form = action('送信', async () => {
+    const fields = Object.create(null)
+    for (const {name} of modal.fields) {
+      const value = form.elements.namedItem('field-' + name).value
+      if (value) fields[name] = value
+    }
+    const result = await api(base() + '/interact', {custom_id: modal.custom_id, fields})
+    dialog.close()
+    render(result)
+  })
+  form.prepend(...inputs)
+  showDialog(modal.title, form)
+  form.querySelector('input').focus()
+}
+
+function testCommand(command) {
+  const controls = el('div', 'layout-cluster gap-half')
+  const answer = el('output', '')
+  const form = editor(command.arguments, async args => {
+    feedback(answer, '')
+    controls.replaceChildren()
+    const result = await api(base() + '/run', {command: command.name, arguments: args})
+    if (result instanceof Blob) return result
+    render(result)
+  }, undefined, command.name)
+  const output = form.querySelector('output')
+
+  function render(result) {
+    if (!result.buttons && controls.childElementCount) {
+      feedback(answer, result.content)
+      answer.scrollIntoView({block: 'nearest'})
+      return
+    }
+    feedback(answer, '')
+    feedback(output, result.content)
+    controls.replaceChildren(...(result.buttons || []).map(item =>
+      button(item.label, () => press(item.custom_id))))
+  }
+
+  async function press(custom_id) {
+    const busy = $('#management')
+    busy.inert = true
+    try {
+      const result = await api(base() + '/interact', {custom_id})
+      if (result.form) openForm(result.form, render)
+      else render(result)
+    } catch (error) {
+      feedback(answer, error.message, true)
+    } finally {
+      busy.inert = false
+    }
+  }
+  return el('div', 'layout-stack gap-half', form, controls, answer)
+}
+
+function switchControl(label, input, checked, text) {
+  label.className = 'ui-switch'
+  input.type = 'checkbox'
+  input.role = 'switch'
+  input.className = 'ui-switch-input'
+  input.checked = checked
+  const track = el('span', 'ui-switch-track')
+  track.setAttribute('aria-hidden', 'true')
+  label.append(input, track, el('span', '', text))
+}
+
+function confirmStop(plugin, operation, affected) {
+  const remove = operation === 'remove'
+  const verb = remove ? '削除' : '無効化'
+  const form = action(verb + 'する', () => change('/plugins/' + plugin.id + '/' + operation, {},
+    plugin.id + ' を' + verb + 'しました。'), 'danger')
+  form.firstElementChild.prepend(button('キャンセル', () => dialog.close()))
+  if (affected.length) form.prepend(el('section', 'layout-stack gap-half',
+    el('h3', '', '一緒に停止するプラグイン'),
+    el('div', 'layout-cluster gap-half', ...affected.map(id => el('code', '', id))),
+    el('p', '', '提供元が復旧したら、停止したプラグインを手動で有効にしてください。')))
+  if (remove) form.prepend(el('p', 'ui-alert ui-state--warning', 'この Guild の設定と保存済みの Secret も削除されます。この操作は取り消せません。'))
+  showDialog('プラグインの' + verb, pluginContext(plugin), form)
+}
+
+function missingProvider(plugin) {
+  return plugin.requires?.find(r => !installed.some(p => p.id === plugin.providers[r.api] && p.enabled))
+}
+
+function enableSwitch(plugin) {
+  const input = el('input', '')
+  const label = el('label', '')
+  input.id = 'enable-' + plugin.id
+  input.setAttribute('aria-label', plugin.id + ' の有効化')
+  const blocked = availability(plugin) || (plugin.fields.some(f => f.required && !f.configured) && '設定が必要') ||
+    (missingProvider(plugin) && '連携先が必要')
+  const text = plugin.enabled ? '有効' : blocked || (plugin.stopped_by ? '停止中' : '無効')
+  switchControl(label, input, plugin.enabled, text)
+  input.disabled = !plugin.enabled && Boolean(blocked)
+  if (input.disabled) label.title = text + 'です。管理画面で確認してください。'
+  input.onchange = async () => {
+    const affected = plugin.enabled ? affectedPlugins(plugin.id) : []
+    if (affected.length) {
+      input.checked = plugin.enabled
+      confirmStop(plugin, 'disable', affected)
+      return
+    }
+    const message = $('#status')
+    const management = $('#management')
+    management.inert = true
+    label.setAttribute('aria-busy', 'true')
+    feedback(message, '')
+    try {
+      await api(base() + '/plugins/' + plugin.id + (input.checked ? '/enable' : '/disable'), {})
+      await loadGuild()
+    } catch (error) {
+      input.checked = plugin.enabled
+      feedback(message, error.message, true)
+      message.scrollIntoView({block: 'nearest'})
+    } finally {
+      management.inert = false
+      label.removeAttribute('aria-busy')
+      const current = document.getElementById(input.id)
+      if (current) current.focus({preventScroll: true})
+      else if (!pluginId) filter.focus({preventScroll: true})
+    }
+  }
+  return label
+}
+
+function manage(plugin) {
+  const page = $('#plugin')
+  const heading = $('#page-title')
+  heading.textContent = plugin.id
+  const unavailable = availability(plugin)
+  const path = '/plugins/' + plugin.id
+  const missing = plugin.fields.some(f => f.required && !f.configured)
+  const blocked = missingProvider(plugin)
+  const grants = Object.keys(plugin.permissions.scopes)
+  const actions = $('#page-actions')
+  actions.replaceChildren(enableSwitch(plugin))
+  actions.append(button('権限を確認', () => {
+    showDialog('許可済みの権限', pluginContext(plugin), permissionList(plugin, grants),
+      el('small', '', 'Bot の権限上限は L' + maxPermissionLevel + ' です。無効なプラグインは操作を実行できません。'))
+  }))
+  for (const link of page.querySelectorAll('a[download]')) URL.revokeObjectURL(link.href)
+  page.replaceChildren(el('div', 'layout-stack gap-half', el('p', '', plugin.description), el('small', '', 'v' + plugin.version + '　' + sourceLabel(plugin))))
+  if (unavailable) page.append(el('p', 'ui-alert ui-state--warning', unavailable + 'のため、現在は有効化・実行できません。'))
+  else if (missing) page.append(el('p', 'ui-alert ui-state--warning', '必須項目を入力し、設定を保存すると有効化できます。'))
+  if (blocked || plugin.stopped_by) {
+    const reason = plugin.stopped_by ? plugin.stopped_by + ' の停止に伴い、自動停止しました。' : ''
+    const help = blocked ? blocked.api + ' を提供するプラグインを有効化するか、提供元を変更してください。'
+      : '提供元が利用可能です。スイッチで再度有効化してください。'
+    page.append(el('p', 'ui-alert ui-state--warning', reason + help))
+  }
+  if (plugin.requires?.length) page.append(dependencies(plugin))
+  if (grants.includes('api.optional')) page.append(optionalApis(plugin))
+  if (plugin.provides?.length) {
+    const interfaces = el('section', 'layout-stack gap-half', el('h2', 'ui-heading-title', '提供する API'))
+    for (const op of plugin.provides) {
+      interfaces.append(el('div', 'layout-cluster x-between', el('code', '', op.name), op.output === 'json' ? 'JSON' : 'ファイル'))
+      interfaces.append(el('small', '', op.description + (op.discoverable ? '　任意 API として選択可能' : '　必須 API 専用')), apiDetails(op))
+      if (op.implements) interfaces.append(el('small', '', '互換 API　' + op.implements))
+    }
+    page.append(interfaces)
+  }
+  const settings = el('section', 'layout-stack', el('h2', 'ui-heading-title', '設定'))
+  if (plugin.fields.length) {
+    settings.append(editor(plugin.fields, values => change(path + '/settings', {values}, plugin.id + ' の設定を保存しました。'), plugin.groups))
+  } else {
+    settings.append(el('small', '', 'このプラグインには設定項目がありません。'))
+  }
+  page.append(settings)
+  if (plugin.commands.length) {
+    const commands = el('section', 'layout-stack', el('h2', 'ui-heading-title', 'コマンドのテスト'))
+    if (!plugin.enabled && !unavailable) commands.append('有効化するとこの画面で実行できます。')
+    if (plugin.enabled && plugin.fields.length) commands.append(el('small', '', '保存済みの設定で実行します。'))
+    for (const command of plugin.commands) {
+      const details = el('details', '', el('summary', '', '/' + command.name), el('p', '', command.description))
+      if (plugin.enabled && !unavailable) details.append(testCommand(command))
+      commands.append(details)
+    }
+    page.append(commands)
+  }
+  page.append(el('div', 'layout-cluster x-between remove-plugin', el('small', '', '削除すると設定と保存済みの Secret も消えます。'),
+    button('削除', () => confirmStop(plugin, 'remove', affectedPlugins(plugin.id)), 'danger')))
+  page.hidden = false
+}
+
+function commandRoots(plugin) {
+  return [...new Set(plugin.commands.map(c => c.name.split(' ')[0]))]
+}
+
+function pluginContext(plugin, source = sourceLabel(plugin)) {
+  return el('div', 'dialog-target',
+    el('div', 'layout-stack gap-half',
+      el('div', 'layout-cluster gap-half', el('strong', '', plugin.id), el('span', 'ui-badge', 'v' + plugin.version),
+        levelBadge(plugin.permissions, '本体 ')),
+      el('small', '', source)),
+    guild.id ? guildIdentity(guild) : '')
+}
+
+function permissionList(plugin, grants, providers, consent = false) {
+  const groups = el('div', 'layout-stack')
+  const scopes = Object.fromEntries(grants.map(id => [id, plugin.permissions.scopes[id]]))
+  for (let level = 0; level <= plugin.permissions.level; level++) {
+    const list = el('div', 'layout-stack permission-list')
+    for (const scope of grants.filter(id => scopes[id] === level)) {
+      const info = permission(plugin, scope, providers)
+      if (consent) {
+        const checkbox = el('input', '')
+        checkbox.type = 'checkbox'
+        checkbox.required = true
+        list.append(el('label', 'dialog-choice', checkbox, info))
+      } else list.append(info)
+    }
+    if (!consent && level === 1 && plugin.provides.length) {
+      list.append(el('div', 'layout-stack permission-info',
+        el('strong', '', 'ほかのプラグインへの API 提供'),
+        el('span', '', '利用側で許可された操作を受け付けます。'),
+        ...plugin.provides.map(op => el('code', '', op.name))))
+    }
+    if (!consent && level === 0 && plugin.permissions.level === 0) {
+      list.append(el('p', '', 'コマンドへの応答は 1 回です。追加の権限はありません。'))
+    }
+    if (!list.childElementCount) continue
+    groups.prepend(el('section', 'ui-panel layout-stack',
+      el('h3', 'permission-heading', levelBadge({level, scopes})), list))
+  }
+  return groups
+}
+
+function confirmPermissions(plugin, source, grants, verb, install, back, providers) {
+  const consent = action('許可して' + verb, install)
+  const bar = consent.firstElementChild
+  bar.prepend(button('詳細に戻る', back))
+  consent.prepend(permissionList(plugin, grants, providers, true))
+  showDialog('権限の確認', pluginContext(plugin, source),
+    el('p', '', verb + 'するには、呼び出し先を含めて内容を確認し、操作ごとに許可してください。'), consent)
+}
+
+function review(plugin, file) {
+  const {publisher, id, version, digest} = plugin
+  const previous = installed.find(item => item.id === id)
+  const source = file ? 'ファイル　' + file.name : '公開者　' + plugin.publication.author.name + '　' + publisher
+  const info = el('div', 'layout-stack gap-half', el('p', '', plugin.publication?.description ?? plugin.description))
+  if (!file) info.append(el('div', 'layout-cluster x-between', reviewBadge(plugin), githubLink(plugin)))
+  const distribution = el('details', '', el('summary', '', '配布情報'),
+    el('strong', '', 'ダイジェスト'), el('p', '', el('code', '', digest)))
+  if (previous) {
+    info.append(el('small', '', '導入中のバージョン　' + previous.version))
+    distribution.append(el('strong', '', '導入中のパッケージ'), el('p', '', sourceLabel(previous)))
+  }
+  const extra = el('div', 'ui-accordion', distribution)
+  if (plugin.fields.length) {
+    const fields = el('div', 'layout-stack field-list')
+    for (const field of plugin.fields) {
+      fields.append(el('div', 'layout-stack gap-half',
+        el('strong', '', field.key + (field.required ? '（必須）' : '')), el('small', '', field.description)))
+    }
+    extra.append(el('details', '', el('summary', '', '設定項目（' + plugin.fields.length + '件）'), fields))
+  }
+  if (plugin.provides?.length) {
+    const apis = el('section', 'layout-stack gap-half', el('h3', '', '提供 API'))
+    for (const op of plugin.provides) {
+      const description = op.implements ? op.name + '（' + op.implements + ' 互換）' : op.name
+      apis.append(el('div', '', el('code', '', description), op.discoverable ? '　任意利用可' : ''))
+    }
+    info.append(apis)
+  }
+  const details = el('div', 'layout-stack', pluginContext(plugin, source), info, extra)
+  const title = 'パッケージの詳細'
+  function back(trigger) {
+    showDialog(title, details)
+    trigger.focus()
+  }
+  showDialog(title, details)
+  if (!guild.id) {
+    details.append(el('small', '', '導入には管理できる Guild が必要です。'))
+    return
+  }
+  if (previous?.digest === digest) {
+    details.append('このバージョンは導入済みです。')
+    return
+  }
+  if (previous && (file || !previous.source || previous.source.publisher !== publisher)) {
+    details.append('配布元と公開者の一致を確認できません。入れ替えるには導入済みのプラグインを先に削除してください。設定と Secret も削除されます。')
+    return
+  }
+  if (previous?.version === version) {
+    details.append('同じバージョンのパッケージは差し替えできません。')
+    return
+  }
+
+  const grants = Object.keys(plugin.permissions.scopes)
+  const blocked = availability(plugin)
+  if (blocked) {
+    details.append(el('p', 'ui-alert ui-state--warning', blocked))
+    if (grants.length) {
+      const inspect = button('権限を確認', () => {
+        showDialog('必要な権限', pluginContext(plugin, source), permissionList(plugin, grants),
+          el('div', 'form-actions', button('詳細に戻る', () => back(inspect))))
+      })
+      details.append(el('div', 'form-actions', inspect))
+    }
+    return
+  }
+  const verb = previous ? '更新' : '導入'
+  const inputs = []
+  let providers = {}
+  async function install() {
+    const aliases = Object.create(null)
+    for (const {name, input} of inputs) {
+      if (input.value !== name) aliases[name] = input.value
+    }
+    const message = id + ' を' + verb + 'しました。' + (previous ? '' : '「管理」から設定を確認して有効化できます。')
+    if (file) {
+      await change('/upload', file, message, {
+        'X-Nelfie-Digest': digest, 'X-Nelfie-Aliases': JSON.stringify(aliases), 'X-Nelfie-Grants': JSON.stringify(grants),
+        'X-Nelfie-Providers': JSON.stringify(providers)
+      })
+    } else {
+      await change('/install', {publisher, id, version, digest, aliases, grants, providers}, message)
+    }
+  }
+  const form = grants.length ? el('form', 'layout-stack') : action(verb + 'する', install)
+  if (grants.length) {
+    const next = el('button', 'ui-button-primary', '権限を確認')
+    next.type = 'submit'
+    form.append(el('div', 'form-actions', next))
+    const links = plugin.requires?.length && providerFields(plugin, previous?.providers, next)
+    if (links) form.prepend(links.fields)
+    form.onsubmit = event => {
+      event.preventDefault()
+      if (links) providers = links.values()
+      confirmPermissions(plugin, source, grants, verb, install, () => back(next), providers)
+    }
+  }
+  const rows = el('div', 'layout-stack gap-0')
+  if (plugin.commands.length) form.prepend(el('section', 'layout-stack gap-half', el('h3', '', 'コマンドの登録名'),
+    el('small', '', '英小文字・数字・ハイフン・アンダースコアで 1〜32 文字。'), rows))
+  const reserved = new Set(['web', 'plugins', ...installed.filter(p => p.id !== id).flatMap(commandRoots)])
+  function validate() {
+    const names = new Set(reserved)
+    for (const {input, warning} of inputs) {
+      const message = names.has(input.value) ? 'この名前は使用中です。別の名前を入力してください。' : ''
+      input.setCustomValidity(message)
+      input.setAttribute('aria-invalid', String(!input.validity.valid))
+      warning.textContent = message
+      names.add(input.value)
+    }
+  }
+  for (const name of commandRoots(plugin)) {
+    const commands = plugin.commands.filter(c => c.name.split(' ')[0] === name)
+    const description = commands.length === 1 ? el('small', '', commands[0].description)
+      : el('details', '', el('summary', '', 'サブコマンド（' + commands.length + '件）'),
+        el('div', 'layout-cluster gap-half', ...commands.map(c => el('code', '', '/' + c.name))))
+    const input = document.createElement('input')
+    input.required = true
+    input.type = 'text'
+    input.pattern = '[a-z0-9_\\-]{1,32}'
+    input.placeholder = ' '
+    input.value = previous && Object.hasOwn(previous.aliases, name) ? previous.aliases[name] : name
+    input.oninput = validate
+    const warning = el('small', 'field-error')
+    warning.id = 'warning-' + formId++
+    input.setAttribute('aria-describedby', warning.id)
+    inputs.push({name, input, warning})
+    rows.append(el('div', 'layout-stack gap-half command-alias',
+      el('label', 'ui-field', el('span', '', '/' + name + ' の登録名'), input), warning, description))
+  }
+  validate()
+  form.prepend(...details.children)
+  details.append(form)
+}
+
+function icon(name) {
+  const span = el('span', '')
+  span.dataset.icon = name
+  span.setAttribute('aria-hidden', 'true')
+  return span
+}
+
+function guildIdentity(item) {
+  const avatar = el('span', 'avatar', Array.from(item.name)[0])
+  avatar.setAttribute('aria-hidden', 'true')
+  if (item.icon) {
+    const image = new Image(40, 40)
+    image.alt = ''
+    image.onload = () => avatar.replaceChildren(image)
+    image.src = 'https://cdn.discordapp.com/icons/' + item.id + '/' + encodeURIComponent(item.icon) + '.webp?size=128'
+  }
+  return el('span', 'guild-identity', avatar, el('span', 'guild-label',
+    el('strong', '', item.name), el('small', '', 'ID ' + item.id)))
+}
+
+function chooseGuild(guilds) {
+  const input = el('input', '')
+  input.type = 'search'
+  input.placeholder = '名前・ID で検索'
+  input.setAttribute('aria-label', 'Guild を検索')
+  const list = el('nav', 'layout-stack gap-0 guild-list')
+  for (const item of guilds) {
+    const link = el('a', 'ui-index-link', guildIdentity(item))
+    link.href = destination(item.id)
+    if (item.id === guild.id) {
+      link.setAttribute('aria-current', 'true')
+      link.append(el('span', 'ui-badge ui-state--accent', '選択中'))
+      link.onclick = event => {
+        event.preventDefault()
+        dialog.close()
+      }
+    }
+    list.append(link)
+  }
+  const noMatch = el('p', '', '一致する Guild がありません。')
+  noMatch.hidden = true
+  input.oninput = () => {
+    const query = input.value.trim().toLowerCase()
+    for (const [index, item] of guilds.entries()) {
+      list.children[index].hidden = !(item.name.toLowerCase().includes(query) || item.id.includes(query))
+    }
+    noMatch.hidden = Boolean(list.querySelector('a:not([hidden])'))
+  }
+  showDialog('Guild を選択', input, list, noMatch)
+}
+
+function pluginTitle(plugin) {
+  return el('div', 'plugin-title', icon('puzzle'), el('div', '',
+    el('div', 'layout-cluster gap-half', el('strong', '', plugin.id), el('small', '', 'v' + plugin.version),
+      levelBadge(plugin.permissions)),
+    el('small', '', plugin.publisher || plugin.description)))
+}
+
+function manageLink(plugin) {
+  const open = el('a', 'ui-button-secondary', '管理')
+  open.href = '/guilds/' + guild.id + '/plugins/' + plugin.id
+  open.setAttribute('aria-label', plugin.id + ' を管理')
+  open.prepend(icon('settings'))
+  return open
+}
+
+function installedRow(plugin) {
+  const commands = el('div', 'command-list layout-cluster gap-half',
+    ...plugin.commands.slice(0, 2).map(c => el('code', '', '/' + c.name)))
+  if (!plugin.commands.length) commands.append(el('small', '', 'API 提供のみ'))
+  if (plugin.commands.length > 2) commands.append(el('small', '', '+' + (plugin.commands.length - 2)))
+  return el('div', 'plugin-row', pluginTitle(plugin), commands, enableSwitch(plugin), manageLink(plugin))
+}
+
+function providedApis(plugin) {
+  const names = new Set()
+  for (const op of plugin.provides) {
+    names.add(op.name.split('.')[0])
+    if (op.implements) names.add(op.implements)
+  }
+  return [...names]
+}
+
+async function loadRegistry() {
+  const params = new URLSearchParams(location.search)
+  if (params.has('for')) {
+    const clear = el('a', '', 'API 条件を解除')
+    clear.href = $('#registry-link').href
+    const summary = $('#provider-search')
+    const request = providerSearch(params)
+    packages = await api(base() + '/registry', request)
+    summary.replaceChildren(el('div', 'layout-stack gap-half',
+      el('strong', '', request.id + ' が必要とする API の提供元'),
+      el('div', 'layout-cluster gap-half', el('code', '', request.requirement.api),
+        el('small', '', requiredOperations(request.requirement)))), clear)
+    summary.hidden = false
+    return
+  }
+  packages = await api('/api/registry')
+  if (!moderation) updateApiFilter()
+}
+
+function listed(plugin) {
+  return plugin.stats.review === 'approved' || (plugin.stats.review === 'pending' && $('#pending').checked)
+}
+
+function updateApiFilter() {
+  const visible = packages.filter(listed)
+  const previous = apiFilter.value
+  apiFilter.replaceChildren(new Option('すべての API', ''))
+  const requirements = new Map()
+  for (const plugin of guild.id ? [...visible, ...installed] : []) {
+    for (const req of plugin.requires) {
+      const url = providerUrl(plugin.id, req)
+      if (!requirements.has(url)) {
+        requirements.set(url, plugin.id + ' v' + plugin.version + ' 用　' + req.api)
+      }
+    }
+  }
+  const required = el('optgroup', '')
+  required.label = 'プラグインの必須条件'
+  for (const [url, label] of requirements) required.append(new Option(label, url))
+  const provided = el('optgroup', '')
+  provided.label = '提供する API（互換を含む）'
+  const names = new Set(visible.flatMap(providedApis))
+  for (const name of [...names].sort()) provided.append(new Option(name, name))
+  if (requirements.size) apiFilter.append(required)
+  if (names.size) apiFilter.append(provided)
+  if (names.has(previous)) apiFilter.value = previous
+  apiFilter.hidden = !requirements.size && !names.size
+  apiFilter.onchange = () => {
+    if (requirements.has(apiFilter.value)) location.assign(apiFilter.value)
+    else render()
+  }
+}
+
+function setupAdmin() {
+  $('#admin').hidden = false
+  const input = el('input', '')
+  switchControl($('#admin-toggle'), input, me.admin, '管理者モード')
+  $('#admin-toggle').title = '管理対象の全 Guild、審査、通報にアクセスできます。'
+  input.onchange = async () => {
+    input.disabled = true
+    try {
+      await api('/api/admin-mode', {enabled: input.checked})
+      if (input.checked) location.reload()
+      else location.replace('/')
+    } catch (error) {
+      input.checked = me.admin
+      input.disabled = false
+      feedback($('#status'), error.message, true)
+    }
+  }
+  if (me.admin && writable) {
+    const link = $('#moderation-link')
+    link.href = '/registry?' + new URLSearchParams({guild: guild.id, moderate: 'pending'})
+    link.hidden = false
+  }
+}
+
+function reviewBadge(plugin) {
+  const state = plugin.stats.review
+  return el('span', 'ui-badge ' + (state === 'approved' ? 'ui-state--success' : 'ui-state--warning'),
+    {approved:'審査済み', pending:'未審査', rejected:'却下'}[state])
+}
+
+function githubLink(plugin) {
+  const link = el('a', '', 'GitHub でソースを見る')
+  link.href = plugin.publication.github
+  link.target = '_blank'
+  link.rel = 'noopener noreferrer'
+  return link
+}
+
+function publisherInfo(plugin) {
+  const {author} = plugin.publication
+  const {good, bad} = plugin.stats.author_score
+  const avatar = el('span', 'avatar', Array.from(author.name)[0])
+  avatar.setAttribute('aria-hidden', 'true')
+  if (author.avatar) {
+    const image = new Image(32, 32)
+    image.alt = ''
+    image.onload = () => avatar.replaceChildren(image)
+    image.src = 'https://cdn.discordapp.com/avatars/' + author.id.slice(8) + '/' + author.avatar + '.webp?size=64'
+  }
+  return el('div', 'publisher layout-cluster gap-half', avatar,
+    el('div', '', el('strong', '', author.name), el('small', '', '公開者の累計　Good ' + good + '　Bad ' + bad)))
+}
+
+function registryAction(action, data = {}) {
+  return api('/api/registry/community', {action, ...data})
+}
+
+function publishPlugin() {
+  const zip = el('input', '')
+  zip.type = 'file'
+  zip.accept = '.zip'
+  const github = el('input', '')
+  github.type = 'url'
+  github.placeholder = 'https://github.com/owner/repository'
+  const description = el('textarea', '')
+  description.rows = 4
+  description.maxLength = 500
+  description.placeholder = 'どんな機能があるか、利用に必要な設定など'
+  const preview = el('div', 'layout-stack gap-half')
+  const form = action('公開する', async () => {
+    const repo = github.value.trim().replace(/\/$/, '')
+    if (!/^https:\/\/github\.com\/[\w-]+\/[\w.-]+$/.test(repo)) throw Error('GitHub リポジトリの URL を指定してください。')
+    const encoded = Array.from(new TextEncoder().encode(description.value.trim()), b => b.toString(16).padStart(2, '0')).join('')
+    await api('/api/registry/publish', zip.files[0], {'X-Nelfie-Github': repo, 'X-Nelfie-Description': encoded})
+    dialog.close()
+    if (new URLSearchParams(location.search).has('for')) {
+      location.assign($('#registry-link').href + (guild.id ? '&' : '?') + 'pending=1')
+      return
+    }
+    packages = null
+    search.value = filter.value = ''
+    $('#pending').checked = true
+    await loadGuild()
+    feedback($('#status'), 'プラグインを公開しました。現在は審査待ちです。')
+  })
+  const submit = form.querySelector('button')
+  submit.disabled = true
+  zip.onchange = async () => {
+    submit.disabled = true
+    const file = zip.files[0]
+    preview.replaceChildren()
+    if (!file) return
+    try {
+      feedback(form.querySelector('output'), '')
+      if (file.size > 8 * 1024 * 1024) throw Error('ZIP は 8 MiB 以内にしてください。')
+      preview.textContent = 'パッケージを確認中…'
+      const plugin = await api('/api/registry/inspect', file)
+      if (zip.files[0] !== file) return
+      description.value = plugin.description
+      preview.replaceChildren(el('div', 'layout-cluster gap-half', el('strong', '', plugin.id + ' v' + plugin.version), levelBadge(plugin.permissions)))
+      submit.disabled = false
+    } catch (error) {
+      if (zip.files[0] !== file) return
+      preview.replaceChildren()
+      feedback(form.querySelector('output'), error.message, true)
+    }
+  }
+  for (const input of [zip, github, description]) input.required = true
+  form.prepend(el('small', '', me.user + ' として公開します。公開後に同じバージョンのファイルは差し替えられません。'),
+    el('label', 'ui-field', el('span', '', 'プラグイン ZIP（最大 8 MiB）'), zip), preview,
+    el('label', 'ui-field', el('span', '', 'GitHub リポジトリ URL'), github),
+    el('label', 'ui-field', el('span', '', '説明（500 文字まで）'), description),
+    el('small', '', '審査が終わるまでは「未審査も表示」を選んだ人にのみ表示されます。'))
+  showDialog('プラグインを公開', form)
+}
+
+function reportPlugin(plugin) {
+  const reason = el('textarea', '')
+  reason.rows = 5
+  reason.placeholder = '問題が起きる操作や状況を記入してください。'
+  reason.required = true
+  reason.maxLength = 1000
+  const form = action('通報を送信', async () => {
+    await registryAction('report', {digest: plugin.digest, reason: reason.value.trim()})
+    showDialog('通報を受け付けました', el('p', '', '管理者が内容を確認します。次の通報は 1 時間後に送信できます。'))
+  })
+  form.prepend(el('strong', '', plugin.id + ' v' + plugin.version),
+    el('label', 'ui-field', el('span', '', '通報理由（1,000 文字まで）'), reason),
+    el('small', '', '管理者に理由とアカウント ID を送ります。秘密情報は記入しないでください。通報は全プラグインを通じて 1 時間に 1 回までです。'))
+  showDialog('プラグインを通報', form)
+}
+
+function rating(plugin) {
+  const row = el('div', 'rating layout-cluster gap-half')
+  for (const vote of ['good', 'bad']) {
+    const selected = plugin.stats.vote === vote
+    const name = vote === 'good' ? 'Good' : 'Bad'
+    const item = button(name + ' ' + plugin.stats.score[vote], async () => {
+      row.inert = true
+      try {
+        feedback($('#status'), '')
+        await registryAction('vote', {digest: plugin.digest, vote: selected ? null : vote})
+        await loadRegistry()
+        render()
+        document.getElementById(item.id)?.focus({preventScroll:true})
+      } catch (error) {
+        row.inert = false
+        feedback($('#status'), error.message, true)
+        $('#status').scrollIntoView({block:'nearest'})
+      }
+    }, selected ? 'primary' : 'secondary')
+    item.id = vote + '-' + plugin.id
+    item.setAttribute('aria-pressed', String(selected))
+    item.disabled = !writable || plugin.publisher === me.profile.id
+    item.title = item.disabled ? (writable ? '自分のプラグインは評価できません' : '読み取り専用') : (selected ? '評価を取り消す' : name + ' と評価する')
+    row.append(item)
+  }
+  return row
+}
+
+function registryItem(versions) {
+  const card = el('article', 'ui-panel registry-item')
+  const select = el('select', '')
+  select.setAttribute('aria-label', versions[0].id + ' のバージョン')
+  for (const plugin of versions) {
+    const label = 'v' + plugin.version + (plugin.stats.review === 'pending' ? '（未審査）' : '')
+    select.add(new Option(label, plugin.digest, false, selectedVersions.get(plugin.id) === plugin.digest))
+  }
+  const head = el('div', 'layout-cluster x-between gap-half', el('strong', '', versions[0].id),
+    versions.length > 1 ? select : el('small', '', 'v' + versions[0].version))
+  const body = el('div', 'release')
+  card.append(head, body)
+  function update() {
+    const plugin = versions[select.selectedIndex]
+    const current = installed.find(item => item.id === plugin.id)
+    const same = current?.digest === plugin.digest
+    const state = availability(plugin) || (same ? (current.enabled ? '有効' : '導入済み・無効') : current ? '別バージョンを導入済み' : '')
+    const badges = el('div', 'layout-cluster gap-half', reviewBadge(plugin), levelBadge(plugin.permissions))
+    const actions = el('div', 'layout-cluster x-between gap-half', rating(plugin),
+      same ? manageLink(current) : button('詳細を見る', () => review(plugin)))
+    const meta = el('div', 'layout-cluster x-between gap-half', publisherInfo(plugin))
+    if (writable) meta.append(button('通報', () => reportPlugin(plugin), 'quiet'))
+    const info = el('div', 'command-list layout-cluster gap-half',
+      ...plugin.commands.slice(0, 2).map(c => el('code', '', '/' + c.name)),
+      ...providedApis(plugin).map(name => el('code', '', name)))
+    if (state) badges.append(el('small', '', state))
+    if (same) info.append(githubLink(plugin))
+    body.replaceChildren(badges, el('p', '', plugin.publication.description), info, meta, actions)
+  }
+  select.onchange = () => {
+    selectedVersions.set(versions[0].id, select.value)
+    update()
+  }
+  update()
+  return card
+}
+
+function moderatePlugin(plugin) {
+  const {digest, stats} = plugin
+  const info = el('div', 'layout-stack gap-half',
+    el('div', 'layout-cluster x-between', el('strong', '', plugin.id + ' v' + plugin.version), reviewBadge(plugin)),
+    publisherInfo(plugin), el('p', '', plugin.publication.description), githubLink(plugin),
+    el('small', '', 'SHA-256　', el('code', '', digest)))
+  const scopes = Object.keys(plugin.permissions.scopes)
+  const actions = el('div', 'form-actions')
+  for (const [review, label] of [['rejected','却下'],['pending','再審査'],['approved','承認']]) {
+    if (stats.review === review) continue
+    actions.append(button(label, () => {
+      const form = action(label + 'する', async () => {
+        await registryAction('review', {digest, review})
+        dialog.close()
+        await loadGuild()
+        feedback($('#status'), plugin.id + ' v' + plugin.version + ' を' + label + 'しました。')
+      }, review === 'approved' ? 'primary' : 'danger')
+      form.firstElementChild.prepend(button('戻る', () => moderatePlugin(plugin), 'quiet'))
+      const explanation = review === 'approved' ? 'このバージョンを審査済みとして掲載します。導入と権限の許可は Guild ごとに必要です。'
+        : '審査済みの一覧から外し、この Bot の全 Guild でこのバージョンと依存するプラグインを停止します。'
+      showDialog(label + 'の確認', info, el('p', '', explanation), form)
+    }, review === 'approved' ? 'primary' : 'secondary'))
+  }
+  const details = el('div', 'layout-stack', info)
+  if (plugin.commands.length) details.append(el('details', '', el('summary', '', 'コマンド'),
+    ...plugin.commands.map(c => el('p', '', el('code', '', '/' + c.name), '　' + c.description))))
+  if (plugin.provides.length) details.append(el('details', '', el('summary', '', '提供 API'),
+    ...plugin.provides.map(op => el('div', '', op.name, apiDetails(op)))))
+  details.append(el('h3', '', '要求する権限'), permissionList(plugin, scopes), actions)
+  showDialog('バージョンの審査', details)
+}
+
+async function showModeration() {
+  const params = new URLSearchParams(location.search)
+  const tab = params.get('moderate')
+  const section = $('#moderation')
+  const {reports} = await registryAction('reports')
+  const tabs = el('nav', 'ui-tabs')
+  const list = el('div', 'layout-stack')
+  for (const [id, name] of [['pending','審査待ち'], ['reports','通報'], ['approved','審査済み'], ['rejected','却下']]) {
+    const count = id === 'reports' ? reports.length : packages.filter(p => p.stats.review === id).length
+    const link = el('a', 'ui-tab', name + ' ' + count)
+    params.set('moderate', id)
+    link.href = '/registry?' + params
+    if (tab === id) link.setAttribute('aria-current','page')
+    tabs.append(link)
+  }
+  const rows = tab === 'reports' ? reports : packages.filter(p => p.stats.review === tab)
+  for (const row of rows) {
+    const report = tab === 'reports'
+    const plugin = report ? packages.find(p => p.digest === row.digest) : row
+    const item = el('article', 'ui-panel layout-stack gap-half',
+      el('div', 'layout-cluster x-between', el('strong', '', plugin.id + ' v' + plugin.version), reviewBadge(plugin)))
+    const controls = el('div', 'layout-cluster gap-half',
+      button('審査する', () => moderatePlugin(plugin), report ? 'secondary' : 'primary'))
+    if (report) {
+      item.append(el('small', '', new Date(row.created * 1000).toLocaleString('ja-JP') + '　通報者　' + row.reporter),
+        el('p', 'report-reason', row.reason))
+      controls.append(button('対応済みにする', () => {
+        const form = action('対応済みにする', async () => {
+          await registryAction('resolve', {id:row.id})
+          dialog.close()
+          await loadGuild()
+        })
+        showDialog('通報の対応を完了', el('p', 'report-reason', row.reason),
+          el('small', '', 'この通報を一覧から外します。審査の状態は変わりません。'), form)
+      }, 'primary'))
+    } else item.append(el('p', '', plugin.publication.description))
+    item.append(el('div', 'layout-cluster x-between', publisherInfo(plugin), controls))
+    list.append(item)
+  }
+  if (!rows.length) list.append(el('p', 'ui-panel', '該当する項目はありません。'))
+  section.replaceChildren(tabs, list)
+  section.hidden = false
+}
+
+function render() {
+  const query = search.value.trim().toLowerCase()
+  const matches = plugin => [plugin.id, plugin.description, plugin.publisher, plugin.publication?.description, plugin.publication?.author.name, ...plugin.commands.map(c => '/' + c.name), ...(plugin.provides ?? []).flatMap(op => [op.name, op.implements ?? ''])]
+    .some(value => value?.toLowerCase().includes(query))
+  const all = registryPage ? packages : installed
+  const items = all.filter(plugin => {
+    if (registryPage && !listed(plugin)) return false
+    if (!matches(plugin)) return false
+    if (apiFilter.value && !providedApis(plugin).includes(apiFilter.value)) return false
+    if (!filter.value) return true
+    if (!registryPage) return plugin.enabled === (filter.value === 'enabled')
+    return (filter.value === 'installed') === installed.some(p => p.digest === plugin.digest)
+  })
+  if (registryPage) {
+    const groups = new Map()
+    for (const plugin of items) {
+      if (!groups.has(plugin.id)) groups.set(plugin.id, [])
+      groups.get(plugin.id).push(plugin)
+    }
+    $('#result-count').textContent = groups.size + ' 件'
+    $('#review-note').textContent = $('#pending').checked ? '未審査のバージョンも表示しています。' : '審査済みのバージョンのみ表示しています。'
+    $('#results').replaceChildren(...[...groups.values()].map(registryItem))
+  } else {
+    const labels = ['プラグイン名', 'コマンド', '状態', ''].map(label => el('span', '', label))
+    const header = el('div', 'plugin-row plugin-head', ...labels)
+    $('#installed').replaceChildren(...(items.length ? [header, ...items.map(installedRow)] : []))
+  }
+  const empty = $('#empty')
+  empty.hidden = items.length > 0
+  if (items.length) return
+  if (registryPage && !$('#pending').checked && all.some(p => p.stats.review === 'pending' && matches(p) && (!apiFilter.value || providedApis(p).includes(apiFilter.value)))) {
+    empty.replaceChildren('審査済みの候補はありません。', button('未審査も表示', () => {
+      $('#pending').checked = true
+      $('#pending').onchange()
+    }))
+  } else if (all.length) {
+    empty.replaceChildren('条件に合うプラグインがありません。', button('絞り込みを解除', () => {
+      search.value = filter.value = apiFilter.value = ''
+      render()
+      search.focus()
+    }, 'quiet'))
+  } else if (!$('#provider-search').hidden) {
+    empty.replaceChildren('この Bot で利用できる提供元がレジストリにありません。')
+  } else if (registryPage) {
+    empty.replaceChildren('公開中のプラグインはありません。')
+  } else {
+    const link = el('a', 'ui-button-secondary', 'パッケージレジストリを開く')
+    link.href = $('#registry-link').href
+    empty.replaceChildren('この Guild にはまだプラグインがありません。', link)
+  }
+}
+
+// Only refresh the registration notice. Rebuilding the page would discard unsaved settings.
+let syncTimer
+function showRegistration(state) {
+  const notice = $('#discord-status')
+  const roots = state.plugins.filter(p => !pluginId || p.id === pluginId).flatMap(p => Object.entries(p.discord))
+  const names = status => roots.filter(([, value]) => value === status).map(([name]) => '/' + name).join('、')
+  const pending = names('pending') || (state.discord_sync === 'pending' && 'Guild のコマンド一覧')
+  const retrying = names('retrying') || (state.discord_sync === 'retrying' && 'Guild のコマンド一覧')
+  const messages = []
+  if (retrying) messages.push(retrying + ' の Discord 登録に失敗しました。自動で再試行します。')
+  if (pending) messages.push('Discord と同期中　' + pending)
+  if (pluginId && names('ready')) messages.push('Discord 登録済み　' + names('ready'))
+  notice.hidden = !messages.length
+  notice.className = retrying ? 'ui-alert ui-state--warning' : ''
+  notice.replaceChildren(...messages.map(text => el('div', '', text)))
+  if (pending || retrying) {
+    syncTimer = setTimeout(async () => {
+      try {
+        const next = await api(base())
+        if (state.revision !== revision) return
+        if (next.revision !== revision) {
+          feedback(notice, '構成が変更されました。再読み込みしてください。', true)
+          return
+        }
+        showRegistration(next)
+      } catch (error) {
+        feedback(notice, error.message, true)
+      }
+    }, pending ? 1000 : 5000)
+  }
+}
+
+async function loadGuild() {
+  clearTimeout(syncTimer)
+  $('#discord-status').hidden = true
+  $('#workspace').inert = true
+  $('#error').hidden = true
+  upload.disabled = true
+  try {
+    if (!guild.id || moderation) {
+      installed = []
+      await loadRegistry()
+      if (moderation) await showModeration()
+      else {
+        render()
+        $('#catalog').hidden = false
+      }
+      return
+    }
+    const state = await api(base())
+    for (const [id, label] of Object.entries(state.operations ?? {})) operations.set(id, {label: '公式 API 送信', description: label})
+    installed = state.plugins
+    maxPermissionLevel = state.max_permission_level
+    $('#permission-limit').textContent = 'Bot の上限 L' + maxPermissionLevel
+    revision = state.revision
+    if (!registryPage) showRegistration(state)
+    if (pluginId) {
+      const plugin = installed.find(p => p.id === pluginId)
+      if (!plugin) throw Error('この Guild には該当のプラグインが導入されていません。')
+      manage(plugin)
+      return
+    }
+    upload.disabled = false
+    if (registryPage) {
+      if (!packages) await loadRegistry()
+    } else {
+      const enabled = installed.filter(p => p.enabled)
+      $('#count').textContent = installed.length
+      $('#enabled').textContent = enabled.length
+      $('#commands').textContent = enabled.reduce((sum, p) => sum + p.commands.length, 0)
+      $('#summary').hidden = false
+    }
+    render()
+    $('#catalog').hidden = false
+  } catch (error) {
+    $('#summary').hidden = $('#catalog').hidden = $('#plugin').hidden = true
+    if (pluginId) $('#page-actions').replaceChildren()
+    $('#error').replaceChildren(error.message, button('再読み込み', loadGuild))
+    if (registryPage && new URLSearchParams(location.search).has('for')) {
+      const reset = el('a', '', 'API 条件を解除')
+      reset.href = $('#registry-link').href
+      $('#error').append(reset)
+    }
+    $('#error').hidden = false
+  } finally {
+    $('#workspace').inert = false
+  }
+}
+
+function chooseFile() {
+  const form = $('#upload-template').content.firstElementChild.cloneNode(true)
+  form.onsubmit = async event => {
+    event.preventDefault()
+    const file = form.querySelector('input').files[0]
+    dialog.inert = true
+    try {
+      review(await api('/api/inspect', file), file)
+    } catch (error) {
+      feedback(form.querySelector('output'), error.message, true)
+    } finally {
+      dialog.inert = false
+    }
+  }
+  showDialog('ZIP から導入', guildIdentity(guild), form)
+}
+
+async function start() {
+  me = await api('/api/me')
+  writable = await api('/api/registry/access')
+  if (moderation && !(me.admin && writable)) {
+    location.replace('/registry')
+    return
+  }
+  $('#logout').onclick = async () => {
+    try {
+      await api('/auth/logout', {})
+      location.replace('/')
+    } catch (error) { feedback($('#status'), error.message, true) }
+  }
+  const requested = registryPage ? new URLSearchParams(location.search).get('guild') : location.pathname.split('/')[2]
+  guild = requested ? me.guilds.find(g => g.id === requested) : me.guilds[0]
+  if (!requested && !me.guilds.length) {
+    if (!registryPage) return location.replace('/registry')
+    guild = {id: '', name: '公開プラグイン'}
+    $('#guild').hidden = $('#guild-link').hidden = $('#permission-guide').hidden = true
+  }
+  if (!guild) {
+    $('#session').textContent = requested ? 'この Guild を管理する権限がありません。' : '管理できる Guild がありません。'
+    const back = el('a', 'ui-button-secondary', 'Guild 管理に戻る')
+    back.href = '/'
+    if (!me.guilds.length) {back.href = '/registry'; back.textContent = 'レジストリへ'}
+    $('#welcome').append(back)
+    $('#welcome').append($('#logout'))
+    return
+  }
+  if (guild.id && !requested) history.replaceState(null, '', destination(guild.id))
+  $('#user').textContent = me.user
+  $('#guild').replaceChildren(guildIdentity(guild), icon('down'))
+  $('#guild').onclick = () => chooseGuild(me.guilds)
+  $('#guild-link').href = '/guilds/' + guild.id
+  $('#registry-link').href = $('#browse').href = guild.id ? '/registry?guild=' + guild.id : '/registry'
+  $(moderation ? '#moderation-link' : registryPage ? '#registry-link' : '#guild-link').setAttribute('aria-current', 'page')
+  if (me.can_admin) setupAdmin()
+  $('#installed').hidden = $('#browse').hidden = registryPage
+  if (pluginId) {
+    $('#back').hidden = false
+    $('#back a').href = $('#guild-link').href
+    $('#page-title').textContent = pluginId
+    $('#page-actions').replaceChildren()
+  }
+  $('#results').hidden = !registryPage
+  if (registryPage) {
+    $('#page-title').textContent = moderation ? '審査・通報' : 'パッケージレジストリ'
+    if (writable && !moderation) $('#page-actions').append(button('プラグインを公開', publishPlugin, 'primary'))
+    $('#registry-options').hidden = false
+    $('#pending').checked = new URLSearchParams(location.search).get('pending') === '1'
+    $('#pending').onchange = () => {
+      if ($('#provider-search').hidden) updateApiFilter()
+      render()
+    }
+    $('#section-title').textContent = '公開プラグイン'
+    $('#result-count').hidden = false
+    search.placeholder = '名前・公開者・API で検索'
+    filter.replaceChildren(new Option('すべて', ''), new Option('未導入', 'new'), new Option('導入済み', 'installed'))
+    filter.hidden = !guild.id
+  }
+  document.title = $('#page-title').textContent + ' · ' + guild.name + ' · Nelfie'
+  search.oninput = filter.onchange = render
+  upload.hidden = !me.local || registryPage || Boolean(pluginId)
+  upload.onclick = chooseFile
+  $('#welcome').hidden = true
+  $('#workspace').hidden = false
+  await loadGuild()
+}
+window.addEventListener('pageshow', event => {
+  if (event.persisted) location.reload()
+})
+start().catch(error => feedback($('#session'), error.message, true))

@@ -1,0 +1,14 @@
+[package]
+name = "time-tool"
+version = "0.1.0"
+edition = "2024"
+description = "複数のタイムゾーンの現在時刻を AI に返します。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
+nelfie-sdk = { path = "../../crates/sdk" }
+serde = { version = "1", features = ["derive"] }

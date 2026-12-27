@@ -1,0 +1,971 @@
+mod calls;
+mod dependencies;
+mod records;
+mod responses;
+pub use calls::Access;
+mod interaction;
+#[cfg(test)]
+mod testing;
+mod voice;
+pub(crate) use interaction::InteractionDenied;
+use interaction::Pending;
+pub use interaction::{Actor, Control};
+
+use crate::{
+    Command, Reply,
+    config::Values,
+    discord::{Registration, Routes},
+    package::{Listing, Package},
+    policy::{self, Availability, Grants, HostPolicy},
+    runtime::{Input, Output, Runtime},
+    services::{Destination, MAX_FILE, UserError},
+    storage::{Sealed, Storage},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::{Semaphore, watch};
+use twilight_model::application::command::Command as DiscordCommand;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct Source {
+    pub registry: String,
+    pub publisher: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Saved {
+    installation: String,
+    providers: Values,
+    api_grants: Values,
+    stopped_by: Option<String>,
+    digest: String,
+    source: Option<Source>,
+    settings: Values,
+    secrets: Option<Sealed>,
+    enabled: bool,
+    aliases: Values,
+    grants: Grants,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pending: BTreeMap<String, Pending>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    preferences: BTreeMap<u64, String>,
+    records: records::Records,
+}
+
+#[derive(Clone)]
+struct Installed {
+    slots: Arc<Semaphore>,
+    files: Arc<Semaphore>,
+    changed: watch::Sender<()>,
+    registrations: Arc<[DiscordCommand]>,
+    package: Arc<Package>,
+    saved: Saved,
+    revision: String,
+}
+
+fn revision() -> String {
+    hex::encode(rand::random::<[u8; 16]>())
+}
+
+impl Installed {
+    fn new(package: Arc<Package>, saved: Saved) -> Result<Self> {
+        let registrations =
+            crate::discord::definitions(&package.manifest.commands, &saved.aliases)?;
+        Ok(Self {
+            package,
+            slots: Arc::new(Semaphore::new(4)),
+            files: Arc::new(Semaphore::new(2)),
+            changed: watch::Sender::new(()),
+            saved,
+            registrations: registrations.into(),
+            revision: revision(),
+        })
+    }
+
+    fn availability(&self, host: &HostPolicy) -> Availability {
+        policy::availability(
+            host,
+            self.saved.source.as_ref(),
+            &self.package.manifest,
+            &self.saved.digest,
+        )
+    }
+    fn check_grants(&self) -> Result<()> {
+        let required = policy::required(&self.package.manifest);
+        ensure!(
+            self.saved.grants == required,
+            "宣言された操作ごとに Guild の許可が必要です"
+        );
+        Ok(())
+    }
+    fn check_host(&self, host: &HostPolicy) -> Result<()> {
+        match self.availability(host) {
+            Availability::Available => Ok(()),
+            Availability::LevelExceeded => {
+                anyhow::bail!("Bot の権限上限 L{} を超えています", host.max_level)
+            }
+            Availability::Unsupported => anyhow::bail!("必要な公式 API がホストにありません"),
+            Availability::OfficialOnly => anyhow::bail!("公式ホスト限定の操作を含んでいます"),
+            Availability::Rejected => anyhow::bail!("このバージョンは審査で却下されました"),
+            Availability::PendingReview => {
+                anyhow::bail!("このバージョンは公式ホストでの審査を通過していません")
+            }
+        }
+    }
+    fn upgrade_from(&mut self, old: &Self, storage: &Storage, guild: u64) -> Result<()> {
+        ensure!(
+            old.saved.digest != self.saved.digest,
+            "このバージョンは導入済みです"
+        );
+        ensure!(
+            old.saved.source.is_some() && old.saved.source == self.saved.source,
+            "配布元と公開者を確認できません。別のパッケージを導入する場合は先に削除してください"
+        );
+        ensure!(
+            old.package.manifest.version != self.package.manifest.version,
+            "同じバージョンは差し替えできません"
+        );
+        let mut definitions = crate::runtime::Definitions::default();
+        definitions.check_installed(&old.package.manifest)?;
+        definitions.check_installed(&self.package.manifest)?;
+        let old_values = old.values(storage, guild)?;
+        let mut values = self.saved.settings.clone();
+        for field in self.package.schema.fields(&values) {
+            if let Some(value) = old_values.get(&field.key) {
+                // Never convert a secret into a guest-readable setting.
+                let was_secret = !old.saved.settings.contains_key(&field.key);
+                if (field.kind == "secret") == was_secret {
+                    values.insert(field.key, value.clone());
+                }
+            }
+        }
+        self.package
+            .schema
+            .validate(&values)
+            .context("更新後の設定を検証できません。現在のバージョンを維持します")?;
+        self.configure(storage, guild, values)?;
+        self.saved.enabled = old.saved.enabled;
+        self.saved.installation.clone_from(&old.saved.installation);
+        self.saved.stopped_by.clone_from(&old.saved.stopped_by);
+        self.inherit_buttons(old);
+        self.saved
+            .records
+            .inherit(&old.saved.records, &self.saved.grants);
+        if self.saved.grants.contains(policy::SETTINGS) {
+            self.saved.preferences.clone_from(&old.saved.preferences);
+        }
+        Ok(())
+    }
+
+    fn context(&self, guild: u64) -> String {
+        format!("{guild}/{}/{}", self.package.manifest.id, self.saved.digest)
+    }
+
+    fn values(&self, storage: &Storage, guild: u64) -> Result<Values> {
+        let mut all = self.saved.settings.clone();
+        all.extend(storage.unseal(&self.context(guild), &self.saved.secrets)?);
+        Ok(all)
+    }
+
+    fn configure(&mut self, storage: &Storage, guild: u64, mut values: Values) -> Result<()> {
+        self.saved.settings = self.package.schema.guest(&values);
+        values.retain(|key, _| !self.saved.settings.contains_key(key));
+        self.saved.secrets = storage.seal(&self.context(guild), &values)?;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Guild {
+    slots: Arc<Semaphore>,
+    routes: Routes,
+    desired: Option<watch::Sender<Arc<[DiscordCommand]>>>,
+    phase: Registration,
+    plugins: BTreeMap<String, Installed>,
+    revision: String,
+}
+
+impl Guild {
+    fn active_commands(&self) -> impl Iterator<Item = (&DiscordCommand, &str)> {
+        self.plugins
+            .values()
+            .filter(|p| p.saved.enabled)
+            .flat_map(|p| p.registrations.iter().map(|c| (c, p.revision.as_str())))
+    }
+
+    // Publish only after a successful commit. Settings change the execution
+    // revision, but leave the Discord command definitions and IDs alone.
+    fn publish_commands(&mut self) {
+        let Some(tx) = &self.desired else { return };
+        let mut commands: Vec<_> = self.active_commands().map(|(c, _)| c).collect();
+        commands.sort_unstable_by_key(|c| &c.name);
+        let old = tx.borrow();
+        if old.iter().eq(commands.iter().copied()) {
+            return;
+        }
+        let next: Arc<[DiscordCommand]> = commands.into_iter().cloned().collect();
+        self.routes.retain_unchanged(&old, &next);
+        drop(old);
+        self.phase = Registration::Pending;
+        tx.send_replace(next);
+    }
+
+    fn commit(&self, storage: &Storage, id: u64) -> Result<()> {
+        let records: BTreeMap<_, _> = self.plugins.iter().map(|(k, p)| (k, &p.saved)).collect();
+        storage.commit(id, &serde_json::to_vec(&records)?)
+    }
+    fn validate(&self) -> Result<()> {
+        let mut names = HashSet::new();
+        let mut definitions = crate::runtime::Definitions::default();
+        for plugin in self.plugins.values() {
+            definitions.check_installed(&plugin.package.manifest)?;
+            for command in plugin.registrations.iter() {
+                let name = &command.name;
+                ensure!(
+                    !crate::discord::global::reserved(name),
+                    "/{name} は Bot 共通のコマンドです。別の登録名を指定してください"
+                );
+                ensure!(
+                    names.insert(name),
+                    "登録名 /{name} が重複しています。新しく導入する側の名前を変更してください"
+                );
+            }
+        }
+        ensure!(names.len() <= 100, "登録できるコマンドは合計100件までです");
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+pub struct PluginView {
+    pub permissions: policy::Permissions,
+    pub api_grants: Values,
+    pub available_apis: Vec<String>,
+    pub providers: Values,
+    pub stopped_by: Option<String>,
+    #[serde(flatten)]
+    pub listing: Listing,
+    pub enabled: bool,
+    pub discord: BTreeMap<String, Registration>,
+    pub availability: Availability,
+    pub source: Option<Source>,
+    pub aliases: Values,
+}
+
+#[derive(Serialize)]
+pub struct GuildView {
+    pub max_permission_level: u8,
+    pub operations: BTreeMap<String, String>,
+    pub discord_sync: Option<Registration>,
+    pub revision: String,
+    pub plugins: Vec<PluginView>,
+}
+
+pub enum Delivery {
+    Local {
+        digest: String,
+        grants: Grants,
+    },
+    Registry {
+        origin: String,
+        selection: crate::registry::Selection,
+        grants: Grants,
+    },
+}
+
+pub enum Change {
+    Enable,
+    Disable,
+    Settings(Values),
+    Providers(Values),
+    Apis(Values),
+    Remove,
+}
+
+pub(crate) struct DiscordRequest {
+    pub source: String,
+    pub name: String,
+    pub args: Values,
+    pub focused: Option<String>,
+    pub private: bool,
+}
+
+pub enum Origin<'a> {
+    Discord {
+        user: u64,
+        channel: u64,
+        source: &'a str,
+        elapsed: u64,
+        attachment_limit: u64,
+        can_manage: bool,
+    },
+    Web {
+        session: String,
+        revision: &'a str,
+    },
+}
+
+// Copy only what the invocation needs while holding the Guild lock.
+struct Invocation {
+    slots: Arc<Semaphore>,
+    files: Arc<Semaphore>,
+    changed: watch::Receiver<()>,
+    package: Arc<Package>,
+    revision: String,
+    settings: Values,
+    command: Command,
+    state: String,
+    channel: Option<u64>,
+    can_manage: bool,
+}
+
+impl Invocation {
+    fn new(plugin: &Installed, command: Command, state: String) -> Self {
+        Self {
+            slots: plugin.slots.clone(),
+            files: plugin.files.clone(),
+            changed: plugin.changed.subscribe(),
+            package: plugin.package.clone(),
+            revision: plugin.revision.clone(),
+            settings: plugin.saved.settings.clone(),
+            command,
+            state,
+            channel: None,
+            can_manage: false,
+        }
+    }
+}
+
+struct Core {
+    storage: Storage,
+    guilds: BTreeMap<u64, Mutex<Guild>>,
+    runtime: Runtime,
+    host: HostPolicy,
+    slots: Semaphore,
+    external: Semaphore,
+    responses: responses::Responses,
+    voice: std::sync::OnceLock<voice::Hub>,
+}
+
+#[derive(Clone)]
+pub struct App(Arc<Core>);
+
+impl App {
+    pub fn open(data: PathBuf, ids: &[u64], connected: bool, host: HostPolicy) -> Result<Self> {
+        ensure!(
+            host.max_level <= policy::MAX_LEVEL,
+            "権限上限は 0〜3 で指定してください"
+        );
+        let runtime = Runtime::new()?;
+        let storage = Storage::open(data)?;
+        let mut guilds = BTreeMap::new();
+        let mut cache = BTreeMap::new();
+        ensure!(!ids.is_empty(), "管理対象の Guild が必要です");
+        for &guild in ids {
+            ensure!(
+                guild != 0 && !guilds.contains_key(&guild),
+                "Guild ID が不正または重複しています"
+            );
+            let mut plugins = BTreeMap::new();
+            let mut revoked = false;
+            if let Some(bytes) = storage.read(guild)? {
+                let records: BTreeMap<String, Saved> = serde_json::from_slice(&bytes)?;
+                for (id, saved) in records {
+                    if !cache.contains_key(&saved.digest) {
+                        let bytes = storage.load(&saved.digest)?;
+                        cache.insert(
+                            saved.digest.clone(),
+                            Arc::new(Package::load(&runtime, &bytes)?),
+                        );
+                    }
+                    let package = cache[&saved.digest].clone();
+                    ensure!(package.manifest.id == id, "保存された ID が一致しません");
+                    let mut plugin = Installed::new(package, saved)?;
+                    let all = plugin.values(&storage, guild)?;
+                    ensure!(
+                        plugin.saved.settings == plugin.package.schema.guest(&all),
+                        "保存済みの設定形式が不正です"
+                    );
+                    plugin.check_grants()?;
+                    if plugin.saved.enabled && plugin.availability(&host) != Availability::Available
+                    {
+                        plugin.saved.enabled = false;
+                        plugin.saved.pending.clear();
+                        revoked = true;
+                    }
+                    if plugin.saved.enabled {
+                        plugin.package.schema.validate(&all)?;
+                    }
+                    plugins.insert(id, plugin);
+                }
+            }
+            let mut state = Guild {
+                slots: Arc::new(Semaphore::new(8)),
+                desired: connected.then(|| watch::Sender::new(Arc::from([]))),
+                routes: Default::default(),
+                phase: Registration::Pending,
+                plugins,
+                revision: revision(),
+            };
+            state.validate()?;
+            revoked |= state.reconcile(None)?;
+            state.publish_commands();
+            if revoked {
+                state.commit(&storage, guild)?;
+            }
+            guilds.insert(guild, Mutex::new(state));
+        }
+        Ok(Self(Arc::new(Core {
+            runtime,
+            host,
+            slots: Semaphore::new(16),
+            external: Semaphore::new(6),
+            responses: responses::Responses::new()?,
+            voice: Default::default(),
+            storage,
+            guilds,
+        })))
+    }
+
+    fn guild(&self, id: u64) -> Result<std::sync::MutexGuard<'_, Guild>> {
+        Ok(self
+            .0
+            .guilds
+            .get(&id)
+            .context("管理対象外の Guild です")?
+            .lock()
+            .unwrap())
+    }
+    pub fn guilds(&self) -> Vec<u64> {
+        self.0.guilds.keys().copied().collect()
+    }
+
+    pub fn view(&self, id: u64) -> Result<GuildView> {
+        let guild = self.guild(id)?;
+        let mut plugins = Vec::new();
+        for plugin in guild.plugins.values() {
+            let mut listing = plugin.package.listing();
+            listing.fields = plugin
+                .package
+                .schema
+                .fields(&plugin.values(&self.0.storage, id)?);
+            for cmd in &mut listing.manifest.commands {
+                cmd.name = cmd.registered_name(&plugin.saved.aliases);
+            }
+            let mut discord = BTreeMap::new();
+            if plugin.saved.enabled && guild.desired.is_some() {
+                for root in plugin.registrations.iter() {
+                    discord.insert(
+                        root.name.clone(),
+                        guild.routes.status(&root.name, guild.phase),
+                    );
+                }
+            }
+            plugins.push(PluginView {
+                permissions: policy::permissions(&listing.manifest),
+                api_grants: plugin.saved.api_grants.clone(),
+                available_apis: guild
+                    .optional_apis(&listing.manifest.id)
+                    .into_keys()
+                    .collect(),
+                providers: plugin.saved.providers.clone(),
+                stopped_by: plugin.saved.stopped_by.clone(),
+                discord,
+                listing,
+                enabled: plugin.saved.enabled,
+                availability: plugin.availability(&self.0.host),
+                source: plugin.saved.source.clone(),
+                aliases: plugin.saved.aliases.clone(),
+            });
+        }
+        Ok(GuildView {
+            max_permission_level: self.0.host.max_level,
+            operations: self.operations(),
+            discord_sync: guild.desired.as_ref().map(|_| guild.phase),
+            revision: guild.revision.clone(),
+            plugins,
+        })
+    }
+
+    fn operations(&self) -> BTreeMap<String, String> {
+        self.0
+            .host
+            .official
+            .iter()
+            .flat_map(|host| &host.api.operations)
+            .map(|(id, op)| (id.clone(), op.description.clone()))
+            .collect()
+    }
+
+    pub fn availability(&self, source: Option<&Source>, listing: &Listing) -> Availability {
+        policy::availability(&self.0.host, source, &listing.manifest, &listing.digest)
+    }
+
+    pub(crate) fn approved(&self, source: &Source, digest: &str) -> bool {
+        self.0
+            .host
+            .official
+            .as_ref()
+            .is_some_and(|h| h.decision(source, digest) == Some(true))
+    }
+
+    pub(crate) fn review(
+        &self,
+        source: &Source,
+        digest: &str,
+        review: crate::registry::Review,
+    ) -> Result<()> {
+        if let Some(host) = &self.0.host.official {
+            host.review(source, digest, review)?;
+        }
+        if review == crate::registry::Review::Approved {
+            return Ok(());
+        }
+        for guild in self.guilds() {
+            let state = self.guild(guild)?;
+            let target = state.plugins.iter().find(|(_, p)| {
+                p.saved.enabled
+                    && p.saved.source.as_ref() == Some(source)
+                    && p.saved.digest == digest
+            });
+            if let Some((id, _)) = target {
+                let (expected, id) = (state.revision.clone(), id.clone());
+                drop(state);
+                self.change(guild, &expected, &id, Change::Disable)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn inspect(&self, bytes: &[u8]) -> Result<Package> {
+        Package::load(&self.0.runtime, bytes)
+    }
+
+    fn edit(
+        &self,
+        id: u64,
+        expected: &str,
+        change: impl FnOnce(&mut Guild) -> Result<()>,
+    ) -> Result<()> {
+        let mut current = self.guild(id)?;
+        ensure!(
+            current.revision == expected,
+            "構成が変更されました。再読み込みしてください"
+        );
+        let mut next = current.clone();
+        change(&mut next)?;
+        next.reconcile(Some(&current))?;
+        next.prune_apis();
+        next.commit(&self.0.storage, id)?;
+        next.revision = revision();
+        next.publish_commands();
+        for (key, old) in &current.plugins {
+            if next
+                .plugins
+                .get(key)
+                .is_none_or(|p| p.revision != old.revision)
+            {
+                old.changed.send_replace(());
+            }
+        }
+        *current = next;
+        Ok(())
+    }
+
+    pub fn install(
+        &self,
+        guild: u64,
+        expected: &str,
+        bytes: &[u8],
+        delivery: Delivery,
+        aliases: Values,
+        providers: Values,
+    ) -> Result<()> {
+        let digest = match &delivery {
+            Delivery::Local { digest, .. } => digest,
+            Delivery::Registry { selection, .. } => &selection.digest,
+        };
+        ensure!(
+            &crate::package::digest(bytes) == digest,
+            "確認した ZIP と取得した ZIP が異なります"
+        );
+        let package = Arc::new(self.inspect(bytes)?);
+        let id = package.manifest.id.clone();
+        let (source, grants) = match delivery {
+            Delivery::Local { grants, .. } => (None, grants),
+            Delivery::Registry {
+                origin,
+                selection,
+                grants,
+            } => {
+                ensure!(
+                    selection.id == id && selection.version == package.manifest.version,
+                    "取得したバージョンが選択内容と一致しません"
+                );
+                (
+                    Some(Source {
+                        registry: origin,
+                        publisher: selection.publisher,
+                    }),
+                    grants,
+                )
+            }
+        };
+        let saved = Saved {
+            installation: revision(),
+            api_grants: Values::new(),
+            providers,
+            stopped_by: None,
+            digest: package.digest.clone(),
+            source,
+            enabled: false,
+            settings: package.schema.defaults(),
+            secrets: None,
+            aliases,
+            grants,
+            pending: BTreeMap::new(),
+            preferences: BTreeMap::new(),
+            records: Default::default(),
+        };
+        let mut plugin = Installed::new(package, saved)?;
+        plugin.check_host(&self.0.host)?;
+        plugin.check_grants()?;
+        self.edit(guild, expected, |next| {
+            if let Some(old) = next.plugins.get(&id) {
+                plugin.upgrade_from(old, &self.0.storage, guild)?;
+            }
+            let digest = plugin.saved.digest.clone();
+            next.plugins.insert(id.clone(), plugin);
+            next.check_links(&id)?;
+            next.validate()?;
+            self.0.storage.cache(&digest, bytes)
+        })
+    }
+
+    pub fn change(&self, guild: u64, expected: &str, id: &str, change: Change) -> Result<()> {
+        self.edit(guild, expected, |next| {
+            let plugin = next.plugins.get_mut(id).context("未導入のプラグインです")?;
+            plugin.revision = revision();
+            match change {
+                Change::Remove => {
+                    next.plugins.remove(id);
+                    for caller in next.plugins.values_mut() {
+                        let before = caller.saved.providers.len();
+                        caller.saved.providers.retain(|_, target| target != id);
+                        if caller.saved.providers.len() != before && caller.saved.enabled {
+                            caller.stop_for(id);
+                        }
+                    }
+                }
+                Change::Disable => {
+                    plugin.saved.enabled = false;
+                    plugin.saved.pending.clear();
+                }
+                Change::Enable => {
+                    plugin.check_host(&self.0.host)?;
+                    plugin
+                        .package
+                        .schema
+                        .validate(&plugin.values(&self.0.storage, guild)?)?;
+                    plugin.saved.enabled = true;
+                    plugin.saved.stopped_by = None;
+                    next.check_links(id)?;
+                }
+                Change::Apis(apis) => {
+                    next.check_apis(id, &apis)?;
+                    next.plugins.get_mut(id).unwrap().saved.api_grants = apis;
+                }
+                Change::Providers(providers) => {
+                    plugin.saved.providers = providers;
+                    next.check_links(id)?;
+                }
+                Change::Settings(patch) => {
+                    let values = plugin
+                        .package
+                        .schema
+                        .apply(&plugin.values(&self.0.storage, guild)?, patch)?;
+                    plugin.configure(&self.0.storage, guild, values)?;
+                    plugin.saved.pending.retain(|_, item| !item.submit);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn plugin_states(&self, guild: u64) -> Option<Vec<(String, bool)>> {
+        let state = self.0.guilds.get(&guild)?.lock().unwrap();
+        Some(
+            state
+                .plugins
+                .iter()
+                .map(|(id, p)| (id.clone(), p.saved.enabled))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn command_updates(&self, id: u64) -> watch::Receiver<Arc<[DiscordCommand]>> {
+        self.0.guilds[&id]
+            .lock()
+            .unwrap()
+            .desired
+            .as_ref()
+            .expect("Discord enabled")
+            .subscribe()
+    }
+
+    pub(crate) fn finish_sync(
+        &self,
+        id: u64,
+        desired: &Arc<[DiscordCommand]>,
+        routes: Option<Routes>,
+    ) {
+        let mut guild = self.0.guilds[&id].lock().unwrap();
+        // A later edit supersedes even a successful HTTP response. The
+        // receiver already holds the newest set, including an A -> B -> A edit.
+        if !Arc::ptr_eq(&guild.desired.as_ref().unwrap().borrow(), desired) {
+            return;
+        }
+        if let Some(routes) = routes {
+            guild.routes = routes;
+            guild.phase = Registration::Ready;
+        } else {
+            guild.phase = Registration::Retrying;
+        }
+    }
+
+    pub(crate) fn discord_request(
+        &self,
+        id: u64,
+        command: twilight_model::application::interaction::application_command::CommandData,
+    ) -> Option<DiscordRequest> {
+        let guild = self.0.guilds.get(&id)?.lock().unwrap();
+        let (name, args, focused) = crate::discord::resolve(&guild.routes, id, command)?;
+        guild
+            .plugins
+            .values()
+            .filter(|p| p.saved.enabled)
+            .find_map(|p| {
+                let cmd = p
+                    .package
+                    .manifest
+                    .commands
+                    .iter()
+                    .find(|c| c.registered_name(&p.saved.aliases) == name)?;
+                Some((
+                    p.revision.clone(),
+                    cmd.uses.iter().any(|op| op == policy::PERSONAL),
+                ))
+            })
+            .map(|(source, private)| DiscordRequest {
+                source,
+                name,
+                args,
+                focused,
+                private,
+            })
+    }
+
+    pub fn discord_commands(&self, guild: u64) -> Vec<(DiscordCommand, String)> {
+        self.0.guilds[&guild]
+            .lock()
+            .unwrap()
+            .active_commands()
+            .map(|(cmd, revision)| (cmd.clone(), revision.to_owned()))
+            .collect()
+    }
+
+    fn command(
+        &self,
+        guild: u64,
+        origin: Origin<'_>,
+        name: &str,
+    ) -> Result<(Invocation, Actor, Option<u64>, usize)> {
+        let state = self.guild(guild)?;
+        let (actor, source, channel, ms, max_file, can_manage) = match origin {
+            Origin::Web { session, revision } => {
+                ensure!(
+                    revision == state.revision,
+                    "構成が変更されました。再読み込みしてください"
+                );
+                (Actor::Web(session), None, None, None, MAX_FILE, true)
+            }
+            Origin::Discord {
+                user,
+                channel,
+                source,
+                elapsed,
+                attachment_limit,
+                can_manage,
+            } => (
+                Actor::Discord(user),
+                Some(source),
+                Some(channel),
+                Some(elapsed),
+                attachment_limit.min(MAX_FILE as u64) as usize,
+                can_manage,
+            ),
+        };
+        let mut call = state
+            .plugins
+            .values()
+            .filter(|p| p.saved.enabled && source.is_none_or(|s| s == p.revision))
+            .find_map(|p| {
+                p.package
+                    .manifest
+                    .commands
+                    .iter()
+                    .find(|c| c.registered_name(&p.saved.aliases) == name)
+                    .map(|c| Invocation::new(p, c.clone(), String::new()))
+            })
+            .context("このコマンドは現在利用できません")?;
+        call.channel = channel;
+        call.can_manage = can_manage;
+        Ok((call, actor, ms, max_file))
+    }
+
+    pub async fn run(
+        &self,
+        guild: u64,
+        origin: Origin<'_>,
+        command: &str,
+        args: Values,
+    ) -> Result<Reply> {
+        let (call, actor, ms, max_file) = self.command(guild, origin, command)?;
+        self.invoke(guild, call, actor, args, ms, max_file).await
+    }
+
+    pub async fn complete(
+        &self,
+        guild: u64,
+        origin: Origin<'_>,
+        command: &str,
+        args: Values,
+        focused: String,
+    ) -> Result<(String, Vec<(String, String)>)> {
+        let (mut call, actor, _, _) = self.command(guild, origin, command)?;
+        let kind = call
+            .command
+            .arguments
+            .iter()
+            .find(|arg| arg.name == focused && arg.autocomplete)
+            .context("補完対象がありません")?
+            .kind
+            .clone();
+        let input = Input {
+            args,
+            focused: Some(focused),
+            ..Default::default()
+        };
+        let Output::Choices(choices) = self
+            .execute(guild, &mut call, &actor, input, Destination::Attachment(0))
+            .await?
+        else {
+            unreachable!()
+        };
+        Ok((kind, choices))
+    }
+
+    async fn execute(
+        &self,
+        guild: u64,
+        call: &mut Invocation,
+        actor: &Actor,
+        mut input: Input,
+        destination: Destination,
+    ) -> Result<Output> {
+        let id = &call.package.manifest.id;
+        let _permits = self.admit(guild, &call.slots, &call.command.uses)?;
+        let access = Access::new(
+            self,
+            guild,
+            call,
+            actor,
+            destination,
+            input.focused.is_some(),
+        );
+        input.settings = std::mem::take(&mut call.settings);
+        input.state = std::mem::take(&mut call.state);
+        input.can_manage = call.can_manage;
+        let snapshot = self.read_records(guild, call, actor, &mut input)?;
+        let seconds = if input.focused.is_some() { 2 } else { 40 };
+        let run = self
+            .0
+            .runtime
+            .invoke(&call.package.component, &call.command, input, access);
+        let output = tokio::select! {
+            biased;
+            _ = call.changed.changed() => anyhow::bail!("実行中にプラグインが変更されました"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(seconds), run) =>
+                result.map_err(|_| UserError("コマンドの実行期限を超えました。".into()))??,
+        };
+        ensure!(
+            self.guild(guild)?
+                .plugins
+                .get(id)
+                .is_some_and(|p| p.revision == call.revision),
+            "実行中にプラグインが変更されました"
+        );
+        if let Some(snapshot) = snapshot {
+            return self.save_records(guild, call, snapshot, output);
+        }
+        Ok(output)
+    }
+
+    async fn invoke(
+        &self,
+        guild: u64,
+        mut call: Invocation,
+        actor: Actor,
+        args: Values,
+        ms: Option<u64>,
+        max_file: usize,
+    ) -> Result<Reply> {
+        let input = Input {
+            args,
+            ms,
+            ..Default::default()
+        };
+        let output = self
+            .execute(
+                guild,
+                &mut call,
+                &actor,
+                input,
+                Destination::Attachment(max_file),
+            )
+            .await?;
+        let id = &call.package.manifest.id;
+        match output {
+            Output::Text(content, buttons) if !buttons.is_empty() => {
+                let buttons = self
+                    .issue_buttons(guild, id.clone(), call.revision, actor, buttons)
+                    .await?;
+                Ok(Reply::Buttons { content, buttons })
+            }
+            Output::Text(text, _) => Ok(Reply::Text(text)),
+            Output::Attachments(files) => Ok(Reply::Attachments(files)),
+            Output::Listen | Output::Leave => {
+                let (Actor::Discord(user), Some(channel)) = (actor, call.channel) else {
+                    return Err(UserError(
+                        "VC 操作は Discord のテキストチャンネルで実行してください。".into(),
+                    )
+                    .into());
+                };
+                self.voice_command(guild, user, channel, call, matches!(output, Output::Listen))
+                    .await
+            }
+            Output::Ignore
+            | Output::Playback(_)
+            | Output::Choices(_)
+            | Output::Mentions(..)
+            | Output::Preference(..)
+            | Output::SaveChannel(..)
+            | Output::SavePersonal(..) => unreachable!(),
+        }
+    }
+}

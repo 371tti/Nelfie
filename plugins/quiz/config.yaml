@@ -1,0 +1,51 @@
+# @description クイズの見出し
+# @required
+# @pattern ^.{1,32}$
+title: "今日のクイズ"
+
+# @description 採点と解説
+scoring:
+  # @description 正解の基本点
+  # @required
+  # @min 1
+  # @max 100
+  points: 10
+  # @description ヒントを使ったときの得点倍率
+  # @required
+  # @min 0
+  # @max 1
+  multiplier: 0.5
+  # @description 不正解のときに正答を表示する
+  show_answer: true
+
+# @description 出題する問題
+questions:
+  # @description 問題文
+  # @required
+  # @pattern ^.{1,120}$
+  - prompt: "日本の首都は？"
+    # @description 正答
+    # @required
+    # @pattern ^.{1,40}$
+    answer: "東京"
+    # @description ヒント
+    # @required
+    # @pattern ^.{1,80}$
+    hint: "関東地方にあります。"
+  # @description 問題文
+  # @required
+  # @pattern ^.{1,120}$
+  - prompt: "1日は何時間？"
+    # @description 正答
+    # @required
+    # @pattern ^.{1,40}$
+    answer: "24"
+    # @description ヒント
+    # @required
+    # @pattern ^.{1,80}$
+    hint: "半日は12時間です。"
+
+# @description Secret の保存テスト用。ダミーの英数字のみ指定してください。採点には使いません。
+# @secret
+# @pattern ^[a-zA-Z0-9]{8,64}$
+test_key: ""

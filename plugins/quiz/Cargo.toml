@@ -1,0 +1,11 @@
+[package]
+name = "quiz"
+version = "0.2.0"
+edition = "2024"
+description = "Guild ごとの問題を出題し、回答を採点します。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }

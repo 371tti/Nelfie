@@ -1,0 +1,12 @@
+[package]
+name = "tex"
+version = "0.1.0"
+edition = "2024"
+description = "TeX の数式から PNG 画像を作成します。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+serde_json = "1"

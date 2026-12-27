@@ -1,0 +1,17 @@
+[package]
+name = "voice-channel"
+version = "0.2.0"
+edition = "2024"
+description = "選択した音声合成プラグインを使い、投稿者ごとの声で VC の読み上げと WAV の生成を行います。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+regex-lite = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+serde_json = "1"

@@ -1,0 +1,51 @@
+[workspace]
+members = ["crates/*", "plugins/*"]
+default-members = ["."]
+resolver = "3"
+
+[package]
+name = "nelfie"
+version = "0.3.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+chacha20poly1305 = "0.10"
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+hex = "0.4"
+jsonschema = { version = "0.62", default-features = false }
+pollster = "0.4"
+rand = "0.9"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+sha2 = "0.10"
+songbird = { version = "0.6.1", default-features = false, features = ["driver", "rustls", "tws"] }
+symphonia = { version = "0.5", default-features = false, features = ["pcm", "wav"] }
+subtle = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+toml = "0.9"
+tower-http = { version = "0.6", features = ["fs"] }
+twilight-gateway = "0.18"
+twilight-http = "0.18"
+twilight-model = "0.18"
+twilight-validate = "0.18"
+twilight-util = { version = "0.18", features = ["builder"] }
+wasmtime = { version = "=50.0.3", default-features = false, features = ["anyhow", "async", "component-model", "cranelift", "runtime", "std"] }
+wit-component = "=0.262.0"
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[profile.dev]
+debug = 0

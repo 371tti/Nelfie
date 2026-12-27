@@ -1,0 +1,11 @@
+[package]
+name = "nelfie-sdk"
+version = "0.7.0"
+edition = "2024"
+
+[dependencies]
+nelfie-macros = { path = "../macros" }
+wit-bindgen = "0.62.0"
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+schemars = { version = "1.2", default-features = false, features = ["std"] }

@@ -1,0 +1,38 @@
+[workspace]
+members = [
+    "crates/engine",
+    "crates/http",
+    "crates/downloader",
+]
+exclude = ["vendor/voicevox_core", "vendor/ort"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+bytes = "1"
+camino = "1"
+haqumei = { version = "=0.12.4", default-features = false, features = ["download-dictionary"] }
+flate2 = "1"
+form_urlencoded = "1"
+futures-util = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+text-to-phonemes = "=0.1.0"
+tar = "0.4"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+toml = "0.9"
+unicode-normalization = "0.1"
+voicevox_core = { path = "vendor/voicevox_core/crates/voicevox_core", default-features = false, features = ["load-onnxruntime"] }

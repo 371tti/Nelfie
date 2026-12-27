@@ -1,0 +1,9 @@
+# @description 既定の話者 ID
+# @required
+# @min 0
+# @max 4294967295
+speaker: 1
+
+# @description サーバー共通の読み辞書。単語=読み をセミコロンで区切ります。例 Nelfie=ネルフィ;VC=ブイシー
+# @pattern ^[^;=\s]{1,36}=[^;=\s]{1,48}(;[^;=\s]{1,36}=[^;=\s]{1,48})*$
+dictionary: ""

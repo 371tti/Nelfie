@@ -1,0 +1,54 @@
+version = "natural_v5-2026-12-06"
+
+[pitch]
+baseline_sigma_seconds = 0.35
+max_pitch_delta = 0.40
+min_event_interval_seconds = 0.20
+max_combined_event_amplitude = 0.45
+
+[gain]
+nuclear = 1.40
+prominent = 1.20
+primary = 1.05
+secondary = 0.95
+unstressed = 0.80
+reduced = 0.65
+function_word = 0.60
+inserted_vowel = 0.40
+
+[event.weak]
+rise_sigma = 0.10
+fall_sigma = 0.12
+amplitude = 0.08
+
+[event.prenuclear]
+rise_sigma = 0.08
+fall_sigma = 0.14
+amplitude = 0.15
+
+[event.strong]
+rise_sigma = 0.07
+fall_sigma = 0.14
+amplitude = 0.22
+
+[event.nuclear]
+rise_sigma = 0.09
+fall_sigma = 0.18
+amplitude = 0.32
+
+[event.contrastive]
+rise_sigma = 0.06
+fall_sigma = 0.16
+amplitude = 0.36
+
+[boundary]
+falling = 0.22
+strong_falling = 0.30
+continuing = 0.12
+rising = 0.25
+strong_rising = 0.35
+
+[range]
+target_ratio = 1.15
+min_ratio = 0.90
+max_ratio = 1.50

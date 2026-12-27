@@ -1,0 +1,16 @@
+[package]
+name = "voicevox-engine-lite-downloader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "voicevox-engine-lite-downloader"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+flate2.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+tar.workspace = true

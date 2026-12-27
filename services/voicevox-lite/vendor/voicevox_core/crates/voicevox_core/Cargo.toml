@@ -1,0 +1,108 @@
+[package]
+name = "voicevox_core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version = "1.89.0"
+license.workspace = true
+
+[package.metadata.docs.rs]
+features = ["load-onnxruntime", "link-onnxruntime"]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[[example]]
+name = "talk"
+required-features = ["load-onnxruntime"] # TODO: 将来的には`link-onnxruntime`でも動くようにする
+
+[[bench]]
+name = "simulation"
+harness = false
+required-features = ["load-onnxruntime"]
+
+[[bench]]
+name = "walltime"
+harness = false
+required-features = ["load-onnxruntime"]
+
+# rustdocを参照
+[features]
+default = []
+buildtime-download-onnxruntime = ["voicevox_core_build_features/download"]
+load-onnxruntime = ["ort/load-dynamic", "dep:libloading"]
+link-onnxruntime = ["voicevox_core_build_features/link"]
+
+[dependencies]
+anyhow.workspace = true
+arrayvec.workspace = true
+async-fs.workspace = true
+async-lock.workspace = true
+async_zip = { workspace = true, features = ["deflate"] }
+blocking.workspace = true
+bytemuck = { workspace = true, features = ["derive", "must_cast"] }
+camino.workspace = true
+const_format.workspace = true
+derive-new.workspace = true
+derive_more = { workspace = true, features = ["add", "as_ref", "debug", "deref", "display", "from", "from_str", "index", "into", "into_iterator"] }
+duplicate.workspace = true
+easy-ext.workspace = true
+educe.workspace = true
+enum-map = { workspace = true, features = ["serde"] }
+fs-err.workspace = true
+futures-core.workspace = true
+futures-io.workspace = true
+futures-lite.workspace = true
+futures-util = { workspace = true, features = ["io"] }
+indexmap = { workspace = true, features = ["serde"] }
+itertools.workspace = true
+jlabel.workspace = true
+libloading = { workspace = true, optional = true }
+ndarray.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+once_cell.workspace = true
+open_jtalk.workspace = true
+ort = { workspace = true, features = ["std", "ndarray", "tracing", "api-17", "alternative-backend"], default-features = false }
+ouroboros.workspace = true
+pastey.workspace = true
+phf = { workspace = true, features = ["macros"] }
+ref-cast.workspace = true
+regex.workspace = true
+rustversion.workspace = true
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
+serde_with.workspace = true
+smallvec.workspace = true
+smol_str.workspace = true
+strum = { workspace = true, features = ["derive"] }
+sync_wrapper.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+typed_floats = { workspace = true, features = ["serde"] }
+typeshare = { workspace = true, default-features = false }
+uuid = { workspace = true, features = ["v4", "serde"] }
+voicevox_core_macros.workspace = true
+
+[dev-dependencies]
+clap = { workspace = true, features = ["derive"] }
+divan.workspace = true
+open.workspace = true
+pollster = { workspace = true, features = ["macro"] }
+pretty_assertions.workspace = true
+rstest.workspace = true
+rstest_reuse.workspace = true
+test_util.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tracing-subscriber.workspace = true
+waveadapter.workspace = true
+
+[build-dependencies]
+voicevox_core_build_features.workspace = true
+
+[target."cfg(windows)".dependencies]
+humansize.workspace = true
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dxgi"] }
+
+[lints.rust]
+unsafe_code = "allow" # 色々必要なため
+rust_2018_idioms = "warn"

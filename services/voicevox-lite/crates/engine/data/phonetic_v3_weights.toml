@@ -1,0 +1,52 @@
+version = "natural_v3-2026-12-06"
+
+[candidate]
+normal_top_k = 4
+evaluation_top_k = 16
+max_candidates_per_syllable = 32
+max_phone_span = 6
+
+[cost]
+epenthetic_vowel = 0.7
+alternate_vowel = 0.5
+legal_fusion = 0.1
+place_change = 0.8
+manner_change = 1.2
+voicing_change = 1.0
+unneeded_length = 0.6
+weak_context_alternative = 0.5
+rhotic_er_before_i = 0.1
+rhotic_er_without_i_fusion = 0.8
+natural_v_voice = 0.0
+natural_b_for_v = 0.2
+phonetic_v_voice = 0.0
+phonetic_b_for_v = 1.0
+closure_voiceless = 0.1
+closure_voiced = 0.6
+closure_unstressed = 0.4
+closure_ah0 = 0.7
+closure_unneeded = 1.5
+ng_final_cluster = 0.0
+ng_final_nasal = 0.5
+natural_sh_for_front_sibilant = 0.0
+natural_s_for_front_sibilant = 0.5
+natural_j_for_front_voiced_sibilant = 0.0
+natural_z_for_front_voiced_sibilant = 0.5
+
+[profile.natural]
+aa_unknown = "a"
+ae_velar_fusion = 0.1
+ae_plain_velar = 0.8
+ey_length = 0.0
+ey_glide = 0.5
+ow_length = 0.0
+ow_glide = 0.5
+
+[profile.phonetic]
+aa_unknown = "a"
+ae_velar_fusion = 0.1
+ae_plain_velar = 0.8
+ey_length = 0.5
+ey_glide = 0.0
+ow_length = 0.5
+ow_glide = 0.0

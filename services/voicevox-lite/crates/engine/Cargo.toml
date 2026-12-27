@@ -1,0 +1,25 @@
+[package]
+name = "voicevox-engine-lite-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "voicevox_engine_lite"
+
+[dependencies]
+camino.workspace = true
+futures-util.workspace = true
+anyhow.workspace = true
+haqumei.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+text-to-phonemes.workspace = true
+tracing.workspace = true
+toml.workspace = true
+unicode-normalization.workspace = true
+voicevox_core.workspace = true
+
+[build-dependencies]
+sha2.workspace = true
+serde_json.workspace = true

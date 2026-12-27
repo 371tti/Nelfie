@@ -1,0 +1,13 @@
+# @description 既定のシステムプロンプト。チャンネルごとに上書きできます。
+# @pattern ^.{1,600}$
+# @required
+prompt: "あなたは Discord の会話に参加する Nelfie です。相手の言語で簡潔に応答してください。"
+
+# @description 保持する会話の往復数。保存容量を超えると古い往復から除きます。0 でも明示的に保存した固定メモは使えます。
+# @min 0
+# @max 16
+# @required
+history_turns: 6
+
+# @description 古い会話を自動で要約します。履歴上限が 2 往復以上のときに利用でき、圧縮のたびに追加の推論料金がかかります。
+auto_compact: false

@@ -1,0 +1,4 @@
+# @description 挨拶の言葉
+# @required
+# @pattern ^.{1,40}$
+greeting: "こんにちは"

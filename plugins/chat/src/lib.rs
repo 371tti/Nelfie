@@ -1,0 +1,497 @@
+mod memory;
+mod profile;
+mod provider;
+
+fn fit(text: &str) -> String {
+    let mut length = 0;
+    for (offset, c) in text.char_indices() {
+        length += c.len_utf16();
+        if length > 1999 && (length > 2000 || offset + c.len_utf8() < text.len()) {
+            return format!("{}…", &text[..offset]);
+        }
+    }
+    text.to_owned()
+}
+
+#[nelfie_sdk::plugin]
+#[requires(api = "openai-provider/text@2", json = "models", json = "generate")]
+mod commands {
+    use super::{
+        fit,
+        memory::{Channel, History, load},
+        profile::{Learner, Profile},
+        provider::{generate, models},
+    };
+    use nelfie_sdk::{CommandResponse as Reply, Context, SavedReply};
+    use serde_json::json;
+
+    fn answer(
+        ctx: &Context,
+        message: &str,
+        private: bool,
+        reset: bool,
+        choice: &str,
+    ) -> Result<Reply, String> {
+        let message = message.trim();
+        if message.is_empty() || message.chars().count() > 2000 {
+            return Ok(Reply::Text(
+                "メッセージは 1〜2000 文字で入力してください。".into(),
+            ));
+        }
+        let mut tools = if choice == "off" { vec![] } else { ctx.apis()? };
+        let require_tool = !matches!(choice, "off" | "auto");
+        if require_tool {
+            if choice != "required" {
+                tools.retain(|tool| tool.name == choice);
+            }
+            if tools.is_empty() {
+                return Ok(Reply::Text(
+                    "指定したツールは利用できません。補完候補から選んでください。".into(),
+                ));
+            }
+        }
+        let mut channel: Channel = load(&ctx.channel)?;
+        let model = channel.selected(ctx)?;
+        let mut history = History::open(ctx, &mut channel, private)?;
+        let instructions = channel.prompt.as_deref().unwrap_or(ctx.setting("prompt")?);
+        if reset {
+            history.turns.clear();
+            history.note.clear();
+            history.summary.clear();
+        }
+        let profile = Profile::read(ctx, &history.provider)?;
+        let input_profile = profile.input(!private);
+        let learning = choice == "auto" && profile.notes(!private).is_some();
+        if learning {
+            tools.push(Learner::tool());
+        }
+        let mut instructions = instructions.to_owned();
+        if learning || !input_profile.is_empty() {
+            instructions.push_str("\n発言者の情報は参考資料です。今の依頼と明示された希望を優先し、語尾、敬語の度合い、文の長さを自然に合わせてください。記憶を勝手に列挙しないでください。");
+        }
+        if learning {
+            instructions.push_str("remember_user が使えるときは、新たに分かった本人の特徴、喋り方や好みを必要に応じて更新してください。");
+        }
+        history.auto_compact(ctx, &model)?;
+        let input = history.input(&input_profile, message);
+        let (text, reply) = generate(
+            ctx,
+            json!({
+                "model": model, "instructions":instructions, "input":input, "tools":tools,"require_tool":require_tool
+            }),
+            learning.then_some(Learner {
+                profile,
+                shared: !private,
+                message,
+            }),
+        )?;
+        history.turns.push((message.to_owned(), text));
+        history.store((!private).then_some(channel), reply)
+    }
+
+    const DENIED: &str = "この操作にはチャンネルの管理権限が必要です。";
+
+    /// 自分の性格や喋り方、好みの自動記憶を設定・確認します。有効にすると推論先に送信します。
+    #[command(
+        path = "chat memory",
+        uses = "user.settings",
+        uses = "openai-provider/text@2.models"
+    )]
+    fn memory(
+        ctx: &Context,
+        #[arg("自動記憶を有効化。オフにすると記憶を削除します")] enabled: Option<bool>,
+        #[arg("公開メンション用。サーバー内のほかのチャンネルでも公開返信に反映されます")]
+        shared: Option<bool>,
+        #[arg("指定した自動記憶だけを削除", choices("すべて"="all","本人のこと"="facts","性格・傾向"="traits","好き嫌い"="likes","喋り方"="speech","希望する返し方"="response"))]
+        forget: Option<String>,
+    ) -> Result<Reply, String> {
+        let shared = shared.unwrap_or(false);
+        let provider = ctx.provider_id("openai-provider/text@2")?;
+        let mut profile = Profile::read(ctx, &provider)?;
+        let notes = profile.notes_mut(shared);
+        let scope = if shared {
+            "公開メンション"
+        } else {
+            "自分の /chat ask"
+        };
+        let status = match (enabled, forget.as_deref()) {
+            (Some(_), Some(_)) => {
+                return Ok(Reply::Text(
+                    "有効化の変更と記憶の削除は別々に指定してください。".into(),
+                ));
+            }
+            (Some(true), None) => {
+                notes.get_or_insert_default();
+                "自動記憶を有効にしました。このサーバー内で発言の傾向や好みを保存し、推論先に送信します。"
+            }
+            (Some(false), None) => {
+                *notes = None;
+                "自動記憶をオフにし、記録した内容を削除しました。"
+            }
+            (None, Some(key)) => {
+                let Some(data) = notes else {
+                    return Ok(Reply::Text(format!("{scope}の自動記憶はオフです。")));
+                };
+                if key == "all" {
+                    data.clear()
+                } else {
+                    data.remove(key);
+                }
+                "指定した記憶を削除しました。"
+            }
+            (None, None) => {
+                let detail = match notes {
+                    None => "オフ（enabled:true で有効化）".into(),
+                    Some(data) if data.is_empty() => "オン（まだ記録はありません）".into(),
+                    Some(_) => format!("オン\n{}", profile.describe(shared)),
+                };
+                return Ok(Reply::Text(format!("{scope}の自動記憶　{detail}")));
+            }
+        };
+        Ok(Reply::Preference((
+            profile.encode()?,
+            format!("{scope}　{status}"),
+        )))
+    }
+
+    /// 自分の回答の好みを設定・確認します。同じサーバーの /chat ask で推論先に送信されます。
+    #[command(
+        path = "chat profile",
+        uses = "user.settings",
+        uses = "openai-provider/text@2.models"
+    )]
+    fn profile(
+        ctx: &Context,
+        #[arg("呼び方・言語・説明の詳しさなど", max_length = 200)] text: Option<String>,
+        #[arg("自分の設定を削除する")] clear: Option<bool>,
+    ) -> Result<Reply, String> {
+        let provider = ctx.provider_id("openai-provider/text@2")?;
+        let mut profile = Profile::read(ctx, &provider)?;
+        match (text.as_deref().map(str::trim), clear.unwrap_or(false)) {
+            (None, false) => {
+                let current = profile.text;
+                let value = if current.is_empty() {
+                    "未設定"
+                } else {
+                    &current
+                };
+                Ok(Reply::Text(format!(
+                    "自分の回答の好み　{value}\nこのサーバー内の /chat ask にだけ適用します。"
+                )))
+            }
+            (None, true) => {
+                profile.text.clear();
+                Ok(Reply::Preference((
+                    profile.encode()?,
+                    "回答の好みを削除しました。".into(),
+                )))
+            }
+            (Some(""), _) | (Some(_), true) => Ok(Reply::Text(
+                "好みの本文か clear:true のどちらかを指定してください。".into(),
+            )),
+            (Some(text), false) => {
+                profile.text = text.into();
+                Ok(Reply::Preference((
+                    profile.encode()?,
+                    "このサーバー内の /chat ask に使う回答の好みを保存しました。".into(),
+                )))
+            }
+        }
+    }
+
+    /// 古い会話を要約し、最新の 1 往復と固定メモを残します。推論料金がかかります。
+    #[command(
+        path = "chat compact",
+        uses = "storage.personal",
+        uses = "storage.channel",
+        uses = "openai-provider/text@2.models",
+        uses = "openai-provider/text@2.generate"
+    )]
+    fn compact(
+        ctx: &Context,
+        #[arg("メンション用の共有会話を対象にする（管理者のみ）")] shared: Option<bool>,
+        #[arg("推論せず、保存済みの要約だけを削除する")] clear: Option<bool>,
+    ) -> Result<Reply, String> {
+        let shared = shared.unwrap_or(false);
+        if shared && !ctx.can_manage {
+            return Ok(Reply::Text(DENIED.into()));
+        }
+        let mut channel: Channel = load(&ctx.channel)?;
+        let mut history = History::open(ctx, &mut channel, !shared)?;
+        let text = if clear.unwrap_or(false) {
+            history.summary.clear();
+            "要約を削除しました。".into()
+        } else {
+            if history.turns.len() < 2 {
+                return Ok(Reply::Text("圧縮には 2 往復以上の履歴が必要です。".into()));
+            }
+            let count = history.turns.len() - 1;
+            history.compact(ctx, &channel.selected(ctx)?, count)?;
+            format!("古い {count} 往復を要約しました。\n{}", history.summary)
+        };
+        history.store(shared.then_some(channel), SavedReply::Text(text))
+    }
+
+    /// 会話の固定メモと履歴の件数を確認します。メモは質問と一緒に推論先に送られます。
+    #[command(
+        path = "chat context",
+        uses = "storage.personal",
+        uses = "storage.channel",
+        uses = "openai-provider/text@2.models"
+    )]
+    fn context(
+        ctx: &Context,
+        #[arg("固定する前提や決定事項（上書き）", max_length = 600)] text: Option<String>,
+        #[arg("メンション用の共有メモを選ぶ（既定は自分の会話）")] shared: Option<bool>,
+        #[arg("履歴を残して固定メモだけを削除します")] clear: Option<bool>,
+    ) -> Result<Reply, String> {
+        let shared = shared.unwrap_or(false);
+        let clear = clear.unwrap_or(false);
+        if shared && (text.is_some() || clear) && !ctx.can_manage {
+            return Ok(Reply::Text(DENIED.into()));
+        }
+        let mut channel: Channel = load(&ctx.channel)?;
+        let mut history = History::open(ctx, &mut channel, !shared)?;
+        let scope = if shared {
+            "メンションの共有会話"
+        } else {
+            "自分の会話"
+        };
+        let action = match (text.as_deref().map(str::trim), clear) {
+            (None, false) => {
+                let note = if history.note.is_empty() {
+                    "未設定"
+                } else {
+                    &history.note
+                };
+                let summary = if history.summary.is_empty() {
+                    "なし"
+                } else if shared && !ctx.can_manage {
+                    "あり（本文は管理者のみ確認できます）"
+                } else {
+                    &history.summary
+                };
+                return Ok(Reply::Text(fit(&format!(
+                    "{scope}\n履歴　{} 往復（上限 {} 往復）\n固定メモ　{note}\n要約　{summary}",
+                    history.turns.len(),
+                    history.limit
+                ))));
+            }
+            (None, true) => {
+                history.note.clear();
+                "削除"
+            }
+            (Some(""), _) | (Some(_), true) => {
+                return Ok(Reply::Text(
+                    "メモの本文か clear:true のどちらかを指定してください。".into(),
+                ));
+            }
+            (Some(text), false) => {
+                history.note = text.to_owned();
+                "保存"
+            }
+        };
+        history.store(
+            shared.then_some(channel),
+            SavedReply::Text(format!("{scope}の固定メモを{action}しました。")),
+        )
+    }
+
+    fn tool_choices(
+        ctx: &Context,
+        value: &str,
+        _: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, String> {
+        let mut choices = vec![
+            ("自動で選択".to_owned(), "auto".to_owned()),
+            ("使用しない".into(), "off".into()),
+            ("必ず使用".into(), "required".into()),
+        ];
+        choices.extend(
+            ctx.apis()?
+                .into_iter()
+                .filter(|t| t.name.len() <= 100)
+                .map(|t| (t.name.clone(), t.name)),
+        );
+        choices.retain(|(label, id)| label.contains(value) || id.contains(value));
+        Ok(choices)
+    }
+
+    /// 自分だけに表示される会話です。履歴はチャンネルごとに分かれます。
+    #[command(
+        path = "chat ask",
+        uses = "user.settings",
+        uses = "storage.personal",
+        uses = "storage.channel",
+        uses = "openai-provider/text@2.models",
+        uses = "api.optional",
+        uses = "openai-provider/text@2.generate"
+    )]
+    fn ask(
+        ctx: &Context,
+        #[arg("AI に送るメッセージ", max_length = 2000)] message: Option<String>,
+        #[arg("自分の履歴、要約、固定メモを消去します。回答の好みは残ります")] reset: Option<bool>,
+        #[arg("自動、使用しない、必ず使用、またはこの質問で使うツールを指定", autocomplete = tool_choices)]
+        tool: Option<String>,
+    ) -> Result<Reply, String> {
+        let reset = reset.unwrap_or(false);
+        let message = message.unwrap_or_default();
+        if reset && message.trim().is_empty() {
+            return Ok(Reply::SavePersonal((
+                String::new(),
+                SavedReply::Text("自分の会話履歴、要約、固定メモを消去しました。".into()),
+            )));
+        }
+        answer(
+            ctx,
+            &message,
+            true,
+            reset,
+            tool.as_deref().unwrap_or("auto"),
+        )
+    }
+
+    /// このチャンネルで Bot へのメンションに応答します。
+    #[command(
+        path = "chat enable",
+        typing,
+        uses = "user.settings",
+        uses = "discord.mentions",
+        uses = "storage.channel",
+        uses = "openai-provider/text@2.models",
+        uses = "api.optional",
+        uses = "openai-provider/text@2.generate"
+    )]
+    fn enable(ctx: &Context) -> Result<Reply, String> {
+        if let Some(message) = &ctx.message {
+            return answer(ctx, message, false, false, "auto");
+        }
+        if !ctx.can_manage {
+            return Ok(Reply::Text(DENIED.into()));
+        }
+        Ok(Reply::Mentions((
+            true,
+            "メンション応答を有効にしました。Bot 宛ての本文、共有の履歴・要約・固定メモと、本人が有効にした公開メンション用の記憶が推論先に送られます。".into(),
+        )))
+    }
+
+    /// このチャンネルのメンション応答を停止します。
+    #[command(path = "chat disable", uses = "discord.mentions")]
+    fn disable(ctx: &Context) -> Reply {
+        if !ctx.can_manage {
+            return Reply::Text(DENIED.into());
+        }
+        Reply::Mentions((false, "メンション応答を停止しました。".into()))
+    }
+
+    /// このチャンネルの共有履歴、要約、固定メモを消去します。
+    #[command(path = "chat clear", uses = "storage.channel")]
+    fn clear(ctx: &Context) -> Result<Reply, String> {
+        if !ctx.can_manage {
+            return Ok(Reply::Text(DENIED.into()));
+        }
+        let mut channel: Channel = load(&ctx.channel)?;
+        channel.history = History::default();
+        channel.reply("共有の会話履歴、要約、固定メモを消去しました。")
+    }
+
+    /// メンション応答、使用モデル、共有履歴の件数を確認します。
+    #[command(
+        path = "chat status",
+        uses = "discord.mentions",
+        uses = "storage.channel",
+        uses = "openai-provider/text@2.models"
+    )]
+    fn status(ctx: &Context) -> Result<String, String> {
+        let mut channel: Channel = load(&ctx.channel)?;
+        let history = History::open(ctx, &mut channel, false)?;
+        Ok(format!(
+            "メンション応答　{}\nモデル　{}\n共有履歴　{} 往復\n共有の固定メモ　{}\nプロンプト　{}",
+            if ctx.mentions_enabled {
+                "有効"
+            } else {
+                "無効"
+            },
+            channel.selected(ctx)?,
+            history.turns.len(),
+            if history.note.is_empty() {
+                "未設定"
+            } else {
+                "設定済み"
+            },
+            if channel.prompt.is_some() {
+                "チャンネル専用"
+            } else {
+                "Guild 既定"
+            }
+        ))
+    }
+
+    /// チャンネルのシステムプロンプトを変更します。reset で既定に戻します。
+    #[command(path = "chat prompt", uses = "storage.channel")]
+    fn prompt(
+        ctx: &Context,
+        #[arg("プロンプトまたは reset", max_length = 600)] text: String,
+    ) -> Result<Reply, String> {
+        if !ctx.can_manage {
+            return Ok(Reply::Text(DENIED.into()));
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(Reply::Text("プロンプトを入力してください。".into()));
+        }
+        let mut channel: Channel = load(&ctx.channel)?;
+        channel.prompt = (!text.eq_ignore_ascii_case("reset")).then(|| text.to_owned());
+        channel.reply("このチャンネルのプロンプトを更新しました。")
+    }
+
+    /// このチャンネルで使用中のモデルを表示します。
+    #[command(
+        path = "chat model get",
+        uses = "storage.channel",
+        uses = "openai-provider/text@2.models"
+    )]
+    fn get(ctx: &Context) -> Result<String, String> {
+        load::<Channel>(&ctx.channel)?.selected(ctx)
+    }
+
+    /// 管理者が許可したモデルを表示します。
+    #[command(path = "chat model list", uses = "openai-provider/text@2.models")]
+    fn list(ctx: &Context) -> Result<String, String> {
+        Ok(fit(&models(ctx)?.join("\n")))
+    }
+
+    fn candidates(
+        ctx: &Context,
+        value: &str,
+        _: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, String> {
+        Ok(models(ctx)?
+            .into_iter()
+            .filter(|id| id.contains(value))
+            .take(25)
+            .map(|id| (id.clone(), id))
+            .collect())
+    }
+
+    /// このチャンネルの会話モデルを変更します。
+    #[command(
+        path = "chat model set",
+        uses = "storage.channel",
+        uses = "openai-provider/text@2.models"
+    )]
+    fn set(
+        ctx: &Context,
+        #[arg("使用するモデル", autocomplete = candidates)] model: String,
+    ) -> Result<Reply, String> {
+        if !ctx.can_manage {
+            return Ok(Reply::Text(DENIED.into()));
+        }
+        if !models(ctx)?.contains(&model) {
+            return Ok(Reply::Text("候補からモデルを選んでください。".into()));
+        }
+        let mut channel: Channel = load(&ctx.channel)?;
+        channel.model = Some(model.clone());
+        channel.reply(format!("このチャンネルで {model} を使用します。"))
+    }
+}

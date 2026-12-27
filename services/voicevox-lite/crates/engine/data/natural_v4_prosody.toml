@@ -1,0 +1,45 @@
+version = "natural_v4-2026-12-06"
+
+[pitch]
+blend = 0.80
+max_delta = 0.35
+declination = 0.14
+prenuclear_amplitude = 0.12
+nuclear_amplitude = 0.24
+event_sigma_seconds = 0.10
+max_combined_amplitude = 0.30
+continuing_min = 0.05
+continuing_max = 0.12
+falling_min = 0.15
+falling_max = 0.25
+rising_min = 0.12
+rising_max = 0.25
+max_adjacent_change = 0.30
+
+[duration]
+prominent_primary_min = 0.110
+prominent_primary_max = 0.180
+primary_min = 0.070
+primary_max = 0.120
+secondary_min = 0.065
+secondary_max = 0.110
+unstressed_min = 0.040
+unstressed_max = 0.080
+reduced_min = 0.030
+reduced_max = 0.060
+weak_function_min = 0.035
+weak_function_max = 0.065
+inserted_min = 0.025
+inserted_max = 0.045
+diphthong_min = 0.090
+diphthong_max = 0.170
+long_vowel_min = 0.100
+long_vowel_max = 0.180
+
+[pause]
+minor = 0.040
+comma = 0.120
+clause = 0.160
+sentence = 0.280
+paragraph = 0.500
+terminal_post_phoneme_length = 0.100

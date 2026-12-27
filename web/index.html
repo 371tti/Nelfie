@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nelfie</title>
+  <link rel="icon" href="/liner-css/static/icons/message-2.svg">
+  <link rel="stylesheet" href="/liner-css/css/optimized/style.css">
+  <link rel="stylesheet" href="/liner-css/css/optimized/layout.css">
+  <link rel="stylesheet" href="/liner-css/css/optimized/ui.css">
+  <link rel="stylesheet" href="/management.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="welcome" class="layout-stack">
+    <strong class="brand layout-cluster gap-half"><span data-icon="message-2" aria-hidden="true"></span>Nelfie</strong>
+    <div id="session" role="status">読み込み中…</div>
+    <div><a id="login" class="ui-button-primary" href="/auth/login" hidden>Discord でログイン</a></div>
+    <noscript>管理画面の操作には JavaScript が必要です。</noscript>
+  </div>
+  <div id="workspace" class="layout-sidebar-left gap-0" hidden>
+    <aside class="area-sidebar">
+      <strong class="brand layout-cluster gap-half"><span data-icon="message-2" aria-hidden="true"></span>Nelfie</strong>
+      <button id="guild" type="button" aria-haspopup="dialog" title="Guild を切り替える"></button>
+      <nav class="ui-nav-bar" aria-label="メインメニュー">
+        <a id="guild-link" href="/" data-icon="layout-dashboard"><span>Guild 管理</span></a>
+        <a id="registry-link" href="/registry" data-icon="package"><span>パッケージレジストリ</span></a>
+      </nav>
+      <section id="admin" class="layout-stack gap-half" hidden>
+        <label id="admin-toggle"></label>
+        <a id="moderation-link" class="ui-button-secondary" hidden>審査・通報</a>
+      </section>
+      <div id="account" class="layout-cluster gap-half">
+        <span data-icon="user-circle" aria-hidden="true"></span>
+        <span id="user"></span>
+        <button id="logout" type="button" class="ui-icon-button" data-icon="logout" aria-label="ログアウト" title="ログアウト"></button>
+      </div>
+    </aside>
+    <main class="area-main layout-stack gap-2" id="management">
+      <div id="back" hidden><a class="ui-button-quiet" href="/">← Guild 管理に戻る</a></div>
+      <div class="layout-cluster x-between page-heading">
+        <h1 id="page-title">Guild 管理</h1>
+        <div class="layout-cluster gap-half" id="page-actions">
+          <button id="upload" type="button" class="ui-button-secondary" hidden>
+            <span data-icon="upload" aria-hidden="true"></span>ZIP から導入
+          </button>
+          <a class="ui-button-primary" id="browse" href="/registry">プラグインを探す<span data-icon="forward" aria-hidden="true"></span></a>
+        </div>
+      </div>
+      <div id="status" role="status"></div>
+      <div id="error" role="alert" hidden></div>
+      <div id="discord-status" role="status" hidden></div>
+      <section id="moderation" class="layout-stack" hidden></section>
+      <div id="plugin" class="layout-stack gap-2" hidden></div>
+      <dl class="summary ui-panel" id="summary" hidden>
+        <div>
+          <dt><span data-icon="package" aria-hidden="true"></span>導入済み</dt>
+          <dd id="count"></dd>
+        </div>
+        <div>
+          <dt><span data-icon="check" aria-hidden="true"></span>有効</dt>
+          <dd id="enabled"></dd>
+        </div>
+        <div>
+          <dt><span data-icon="code" aria-hidden="true"></span>コマンド</dt>
+          <dd id="commands"></dd>
+        </div>
+      </dl>
+      <section id="catalog" class="layout-stack" hidden>
+        <div class="layout-cluster x-between toolbar">
+          <div class="ui-heading-row">
+            <h2 class="ui-heading-title" id="section-title">プラグイン</h2>
+            <span id="result-count" class="ui-count" role="status" hidden></span>
+          </div>
+          <div class="layout-cluster gap-half filters">
+            <input id="search" type="search" aria-label="プラグインを検索" placeholder="名前・コマンドで検索">
+            <select id="api-filter" aria-label="提供 API で絞り込む" hidden>
+              <option value="">すべての API</option>
+            </select>
+            <select id="filter" aria-label="状態で絞り込む">
+              <option value="">すべて</option>
+              <option value="enabled">有効</option>
+              <option value="disabled">無効</option>
+            </select>
+          </div>
+        </div>
+        <div id="registry-options" class="layout-cluster x-between gap-half" hidden>
+          <label><input type="checkbox" id="pending"> 未審査も表示</label>
+          <small id="review-note"></small>
+        </div>
+        <div id="provider-search" class="ui-panel layout-cluster x-between" hidden></div>
+        <details id="permission-guide">
+          <summary>権限レベルの見方　<span id="permission-limit"></span></summary>
+          <p>一覧にはプラグイン本体が使う最高レベルを表示します。操作ごとに許可が必要で、API の呼び出し先にも Bot の上限が適用されます。</p>
+          <ul>
+            <li><strong>L0 基本</strong>　時刻や乱数の取得、コマンドへの 1 回の応答</li>
+            <li><strong>L1 対話・API 提供</strong>　ボタン、フォーム、入力中の表示、API の公開</li>
+            <li><strong>L2 保存・API 連携</strong>　個人やチャンネルのデータ保存、ほかのプラグインの呼び出し</li>
+            <li><strong>L3 外部送信・投稿受信・VC</strong>　外部サービスへの送信、メンションや投稿の受信、VC 接続</li>
+          </ul>
+        </details>
+        <div id="installed" class="layout-stack gap-0"></div>
+        <div id="results" class="grid-auto" hidden></div>
+        <div id="empty" class="ui-panel layout-stack" role="status" hidden></div>
+      </section>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="title">
+    <div class="dialog-heading layout-cluster x-between">
+      <h2 id="title" class="ui-heading-title" tabindex="-1"></h2>
+      <button id="close" type="button" class="ui-button-quiet">閉じる</button>
+    </div>
+    <div id="content" class="layout-stack"></div>
+  </dialog>
+  <template id="upload-template">
+    <form class="layout-stack">
+      <label class="ui-field"><span>ZIP ファイル</span><input type="file" required accept=".zip"></label>
+      <div class="form-actions"><button type="submit" class="ui-button-primary">内容を確認</button></div>
+      <output></output>
+    </form>
+  </template>
+</body>
+</html>

@@ -1,0 +1,20 @@
+version = "natural_v2-2026-12-06"
+
+[candidate]
+rank_step = 0.45
+max_paths = 4
+max_candidates_per_syllable = 16
+
+[features]
+place_difference = 0.5
+manner_difference = 1.2
+voicing_difference = 1.0
+vowel_height_step = 0.45
+vowel_backness_step = 0.35
+rounding_difference = 0.2
+rhotacism_loss = 0.3
+inserted_vowel = 0.55
+long_mora = 0.15
+closure_mora = 0.35
+diphthong_monophthongization = 0.80
+weak_vowel_context = 0.45

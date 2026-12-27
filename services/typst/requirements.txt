@@ -1,0 +1,2 @@
+typst==0.15.2
+pyseccomp==0.1.2

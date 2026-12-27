@@ -1,0 +1,30 @@
+version = "natural_v2-2026-12-06"
+
+[duration]
+inserted_onset = 0.50
+inserted_coda = 0.50
+inserted_final = 0.40
+floor_seconds = 0.025
+multi_mora_nucleus_scale = 0.85
+minimum_nucleus_ratio = 0.55
+maximum_nucleus_ratio = 1.40
+primary_stress = 1.25
+secondary_stress = 1.10
+unstressed = 0.85
+ah0 = 0.65
+er0 = 0.85
+
+[pitch]
+blend = 0.65
+max_delta = 0.25
+primary_prominence = 0.10
+secondary_prominence = 0.05
+unstressed_prominence = -0.04
+ah0_prominence = -0.07
+long_tail_drop = 0.03
+glide_tail_drop = 0.06
+
+[allocation]
+ay_aw_oy = [0.75, 0.25]
+ey_ow = [0.80, 0.20]
+two_mora_length = [0.55, 0.45]

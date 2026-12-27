@@ -1,0 +1,15 @@
+package wasi:clocks@0.2.0;
+
+// Reading time is a basic operation. No pollable or timer is imported.
+interface wall-clock {
+    record datetime {
+        seconds: u64,
+        nanoseconds: u32,
+    }
+    now: func() -> datetime;
+}
+
+interface monotonic-clock {
+    type instant = u64;
+    now: func() -> instant;
+}
