@@ -1,0 +1,19 @@
+[Unit]
+Description=Nelfie Bot Server and Web UI
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=nelfie-bot
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/nelfie-bot
+Environment=DISCORD_REDIRECT_URI=https://nelfie.371tti.net/auth/callback
+EnvironmentFile=/etc/nelfie/bot.env
+ExecStart=/opt/nelfie/nelfie-bot --web-dir /opt/nelfie/web --registry https://nelfie-plugin.371tti.net
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

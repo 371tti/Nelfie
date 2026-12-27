@@ -4,7 +4,7 @@
 |---|---|
 | Discord に接続せずに使ってみる | [ローカルで試す](local.md) · [公式プラグイン一覧](local.md#公式プラグイン一覧) |
 | プラグインを作る | [SDK とサンプル](sdk.md) · [コマンドと補完](sdk.md#引数と補完) · [プラグイン間 API](plugin-api.md) |
-| 配布・運用する | [サーバーの起動と設定](servers.md) · [公開](servers.md#公開者とレジストリ連携) · [審査と通報](servers.md#管理者モード) |
+| 配布・運用する | [サーバーの起動と設定](servers.md) · [公式ドメイン](servers.md#公式ドメイン) · [公開](servers.md#公開者とレジストリ連携) · [審査と通報](servers.md#管理者モード) |
 | AI チャットを使う | [Chat と記憶](chat.md) · [ツール連携](tools.md) |
 | 音声や画像を扱う | [VC 読み上げ](servers.md#vc-読み上げ) · [VOICEVOX・Typst・TeX の動作確認](../services/README.md) |
 | 設計・制約を調べる | [全体設計](design.md) · [権限](permissions.md) · [リソースと実行制限](plugin-resources.md) |

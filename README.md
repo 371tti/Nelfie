@@ -4,7 +4,7 @@ Discord サーバーごとに WASI プラグインを選び、Web UI で導入�
 
 ## プラグインを作って試す
 
-Rust stable を用意し、fork した `v0.3.0` のルートで実行します。Discord トークンは不要です。
+Rust stable を用意し、fork した `v0.3` のルートで実行します。Discord トークンは不要です。
 
 ```sh
 rustup target add wasm32-unknown-unknown

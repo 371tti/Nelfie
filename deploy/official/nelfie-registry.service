@@ -1,0 +1,16 @@
+[Unit]
+Description=Nelfie Package Registry
+
+[Service]
+DynamicUser=yes
+StateDirectory=nelfie-registry
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/nelfie-registry
+EnvironmentFile=/etc/nelfie/registry.env
+ExecStart=/opt/nelfie/nelfie-registry
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

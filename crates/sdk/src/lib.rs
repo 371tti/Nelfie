@@ -1,4 +1,4 @@
-//! Rust SDK for Nelfie WASI plugins. See the [plugin guide](https://github.com/371tti/Nelfie/blob/v0.3.0/docs/sdk.md)
+//! Rust SDK for Nelfie WASI plugins. See the [plugin guide](https://github.com/371tti/Nelfie/blob/v0.3/docs/sdk.md)
 //! for a complete example, permissions, packaging and publishing.
 
 pub use bindings::nelfie::plugin::services::Output as ApiOutput;

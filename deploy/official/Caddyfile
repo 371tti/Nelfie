@@ -1,0 +1,14 @@
+# Public dashboard, Discord OAuth callback and Bot Server API.
+nelfie.371tti.net {
+	reverse_proxy 127.0.0.1:8080
+}
+
+# Keep the versioned package API on its own origin.
+nelfie-plugin.371tti.net {
+	@home {
+		method GET HEAD
+		path /
+	}
+	redir @home https://nelfie.371tti.net/registry 302
+	reverse_proxy 127.0.0.1:8081
+}

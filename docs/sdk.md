@@ -1,13 +1,13 @@
 # Nelfie プラグイン SDK
 
-Nelfie v0.3.0 は Rust SDK と WIT の 0.7.0 を使います。プラグインの ID とバージョンは Cargo、コマンドと API は Rust、管理画面に出す設定は `config.yaml` で定義します。
+Nelfie の `v0.3` ブランチは Rust SDK と WIT の 0.7.0 を使います。プラグインの ID とバージョンは Cargo、コマンドと API は Rust、管理画面に出す設定は `config.yaml` で定義します。
 
 ## fork から最初のプラグインを作る
 
-Git と Rust stable を用意します。[Nelfie を fork](https://github.com/371tti/Nelfie/fork) するときは `v0.3.0` ブランチも含めます。以下の `YOUR_ACCOUNT` を自分の GitHub ユーザー名に置き換えてください。
+Git と Rust stable を用意します。[Nelfie を fork](https://github.com/371tti/Nelfie/fork) するときは `v0.3` ブランチも含めます。以下の `YOUR_ACCOUNT` を自分の GitHub ユーザー名に置き換えてください。
 
 ```sh
-git clone --branch v0.3.0 https://github.com/YOUR_ACCOUNT/Nelfie.git
+git clone --branch v0.3 https://github.com/YOUR_ACCOUNT/Nelfie.git
 cd Nelfie
 rustup target add wasm32-unknown-unknown
 cargo plugin new plugins/my-hello
@@ -178,7 +178,7 @@ fn answer(ctx: &Context, #[arg("感想")] text: String) -> String {
 
 ```toml
 [dependencies]
-nelfie-sdk = { git = "https://github.com/371tti/Nelfie.git", branch = "v0.3.0" }
+nelfie-sdk = { git = "https://github.com/371tti/Nelfie.git", branch = "v0.3" }
 ```
 
 SDK を固定する場合は `branch` を `rev` に変更してコミット ID を指定します。
@@ -186,6 +186,8 @@ SDK を固定する場合は `branch` を `rev` に変更してコミット ID �
 外部ディレクトリで CLI を使うには、Nelfie のルートで `cargo build --locked --bin nelfie` を実行し、`target/debug` を PATH に追加してから、`cargo plugin` の代わりに `nelfie` を使います。ワークスペース外で `nelfie new` を使う場合はローカル SDK への絶対パスが生成されます。
 
 ## 公開と更新
+
+[公式ドメイン](servers.md#公式ドメイン)では Web UI の `https://nelfie.371tti.net/registry` から公開します。CLI では `--registry https://nelfie-plugin.371tti.net` を指定します。セルフホストでは利用するレジストリの URL を指定してください。
 
 1. `Cargo.toml` の `name` は小文字の英字、数字、ハイフン、アンダースコアで 1〜64 文字にします。登録済みの ID を別の公開者が取得することはできません。
 2. GitHub にソースを用意し、`description` に用途と必要な設定を書きます。Secret やビルド環境固有のパスを含めないでください。

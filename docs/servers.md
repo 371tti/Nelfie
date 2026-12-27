@@ -60,6 +60,30 @@ nelfie-bot --config config/test-bot.toml --init
 
 待受は `--addr` で変更できます。各サービスは HTTP で待ち受けます。外部公開時は HTTPS を終端するリバースプロキシを前段に置き、各サービスのポートを直接公開しないでください。認証 URL とトークンをアクセスログに残さないようにします。
 
+## 公式ドメイン
+
+| 公開先 | 転送先 | 用途 |
+|---|---|---|
+| `https://nelfie.371tti.net` | `127.0.0.1:8080` | Web UI、Discord OAuth、Guild 管理 |
+| `https://nelfie-plugin.371tti.net` | `127.0.0.1:8081` | パッケージレジストリの API |
+
+プラグインを探す画面は `https://nelfie.371tti.net/registry` です。レジストリのトップページもここへ案内します。API の一覧は `https://nelfie-plugin.371tti.net/v1/packages` です。Bot Server の設定と CLI の `--registry` にはパスを付けずに指定します。
+
+```toml
+# config/bot.toml
+registry = "https://nelfie-plugin.371tti.net"
+```
+
+### 運営用の配置例
+
+以下は 2 つのホスト名を同じマシンで受ける場合の例です。ドメインの取得、DNS の設定、HTTPS の確認を済ませてから、実際の認証情報を使ってください。
+
+1. [Caddyfile](../deploy/official/Caddyfile) で 2 つのホスト名をそれぞれのループバックポートに転送します。公式 API ゲートウェイと処理サーバーは公開対象に含めません。
+2. Discord アプリの OAuth2 リダイレクト先に `https://nelfie.371tti.net/auth/callback` を登録します。[Bot の systemd ユニット](../deploy/official/nelfie-bot.service) はこの URL と公式レジストリの接続先を指定しています。Discord の `/web` も同じ Web UI を開きます。
+3. `/opt/nelfie/` に `nelfie-bot`、`web/` と別途ビルドした `nelfie-registry` を置きます。[レジストリの systemd ユニット](../deploy/official/nelfie-registry.service) と Bot のユニットはそれぞれ独立して起動します。
+4. `/etc/nelfie/bot.env` に `DISCORD_CLIENT_ID`、`DISCORD_CLIENT_SECRET` と Discord 接続用の `DISCORD_BOT_TOKEN` を設定します。`/etc/nelfie/registry.env` には必要に応じて CLI 公開者用の `NELFIE_REGISTRY_PUBLISHERS` を設定します。Web 公開と審査を有効にするには、両方のファイルに同じ `NELFIE_REGISTRY_BOT_TOKEN` を設定します。ファイルは管理者だけが読めるようにします。
+5. 初回起動で `/var/lib/nelfie-bot/config/bot.toml` と `/var/lib/nelfie-registry/config/registry.toml` が生成されます。Bot の `guilds` と `admin_ids` を編集し、[Discord の同期範囲](#discord-接続と認証)を確認してから `discord = "live"` に変更し、Bot を再起動します。公式 API を利用する場合は[追加の設定](#審査と-bot-server-の接続)も行います。
+
 ## パッケージレジストリ
 
 ローカルで試すには、`rustup target add wasm32-unknown-unknown` でビルドの準備を済ませ、公開用のトークンを生成してレジストリを起動します。同じシェルで次を実行します。
@@ -136,7 +160,7 @@ NELFIE_ADMIN_IDS="111111111111111111,222222222222222222" nelfie-bot --guild 101,
 | `DISCORD_CLIENT_SECRET` | OAuth2 コードの交換 |
 | `DISCORD_REDIRECT_URI` | 登録したコールバック URL。パスは `/auth/callback` に固定 |
 
-管理画面で Discord ログインを使う場合は、OAuth2 の 3 変数をすべて設定します。例は `https://bot.example.org/auth/callback` です。ローカル開発ではループバック上の HTTP も使えます。ログインには `identify` と `guilds` を要求し、通常モードの Guild 管理 API ではリクエストごとに対象 Guild の所有権を再確認します。セッションは最大 1 時間です。
+管理画面で Discord ログインを使う場合は、OAuth2 の 3 変数をすべて設定します。例は `https://nelfie.371tti.net/auth/callback` です。ローカル開発ではループバック上の HTTP も使えます。ログインには `identify` と `guilds` を要求し、通常モードの Guild 管理 API ではリクエストごとに対象 Guild の所有権を再確認します。セッションは最大 1 時間です。
 
 Discord に接続する場合は対象 Guild にアプリを導入し、`guilds` にその ID を設定します。以下のコマンド例で `--guild "$GUILD_ID"` を使う場合は、シェル変数 `GUILD_ID` に実際の ID を設定します。
 
@@ -154,13 +178,13 @@ Discord に接続する場合は対象 Guild にアプリを導入し、`guilds`
 `--discord-test` ではプラグインのスラッシュコマンドも本人だけに応答し、Ctrl+C で終了するときにグローバルと指定 Guild の登録を空にします。
 
 ```sh
-nelfie-bot --guild "$GUILD_ID" --registry https://registry.example.org --discord-test
+nelfie-bot --guild "$GUILD_ID" --registry https://nelfie-plugin.371tti.net --discord-test
 ```
 
 `--discord` では終了時も登録を残します。両方とも省略すると Web UI のみで動作し、Discord の登録を変更しません。
 
 ```sh
-nelfie-bot --guild "$GUILD_ID" --registry https://registry.example.org --discord
+nelfie-bot --guild "$GUILD_ID" --registry https://nelfie-plugin.371tti.net --discord
 ```
 
 Web UI はビルドしたリポジトリの `web/` を配信するため、バイナリ単体の移動には対応していません。
@@ -229,7 +253,7 @@ Bot Server は起動時に `GET /v1/operations` で提供中の操作を取得�
 ```json
 [
   {
-    "registry": "https://registry.example.org/",
+    "registry": "https://nelfie-plugin.371tti.net/",
     "publisher": "example",
     "digest": "0000000000000000000000000000000000000000000000000000000000000000"
   }
@@ -237,7 +261,7 @@ Bot Server は起動時に `GET /v1/operations` で提供中の操作を取得�
 ```
 
 ```sh
-nelfie-bot --guild "$GUILD_ID" --registry https://registry.example.org \
+nelfie-bot --guild "$GUILD_ID" --registry https://nelfie-plugin.371tti.net \
   --official-api http://127.0.0.1:8082 --approvals data/approvals.json --discord
 ```
 
@@ -250,7 +274,7 @@ Guild 管理者は導入・更新時に各操作を許可します。未提供�
 Discord Developer Portal の Bot 設定で [Message Content Intent](https://docs.discord.com/developers/events/gateway#privileged-intents) を有効にします。Bot に対象チャンネルの閲覧と VC の接続・発言を許可してください。上記の公式 API とレジストリに接続する例です。
 
 ```sh
-nelfie-bot --guild "$GUILD_ID" --registry https://registry.example.org \
+nelfie-bot --guild "$GUILD_ID" --registry https://nelfie-plugin.371tti.net \
   --official-api http://127.0.0.1:8082 --approvals data/approvals.json \
   --discord-test --voice
 ```
