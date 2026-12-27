@@ -157,16 +157,16 @@ pub fn unreadable() -> Embed {
         .description("漢字・ひらがな・カタカナで入力してください。数字や名前、辞書にない言葉は、ひらがなにすると判定できます。")
 }
 
-pub fn watch(ctx: &Context, name: &str, enabled: bool) -> Result<Reply, String> {
+pub fn watch(ctx: &Context, name: &str, start: Option<&str>) -> Result<Reply, String> {
     if !ctx.can_manage {
         return Embed::new("チャンネルの管理権限が必要です")
             .description("手動の判定はどなたでも使えます。")
             .into_response();
     }
-    ctx.watch_messages(Some(enabled))?;
-    if enabled {
+    ctx.watch_messages(Some(start.is_some()))?;
+    if let Some(message) = start {
         ctx.notice(&format!("{name}の検知を開始しました"))?;
-        Ok(Reply::Text("このチャンネルの新しい投稿を読み、見つけたときだけ返信します。本文は保存せず、外部にも送りません。自動返信は15秒に1回までです。".into()))
+        Ok(Reply::Text(message.into()))
     } else {
         ctx.notice(&format!("{name}の検知を停止しました"))?;
         Ok(Reply::Text(

@@ -25,9 +25,6 @@ impl App {
             let Some(name) = records.watches.get(&channel) else {
                 continue;
             };
-            if records.cooling_down(channel) {
-                continue;
-            }
             let command = plugin
                 .package
                 .manifest
@@ -35,6 +32,11 @@ impl App {
                 .iter()
                 .find(|c| &c.name == name && c.uses.iter().any(|id| id == policy::WATCH))
                 .context("投稿検知の設定が不正です")?;
+            // A quiet channel can still accumulate shared records during the reply cooldown.
+            if records.cooling_down(channel) && !command.uses.iter().any(|id| id == policy::CHANNEL)
+            {
+                continue;
+            }
             let mut call = Invocation::new(plugin, command.clone(), String::new());
             call.channel = Some(channel);
             watches.push(Watch {
@@ -117,6 +119,15 @@ mod tests {
         Ok(app)
     }
     async fn run(app: &App, cmd: &str, manager: bool) -> Result<Reply> {
+        run_in(app, 4, cmd, manager, Values::new()).await
+    }
+    async fn run_in(
+        app: &App,
+        channel: u64,
+        cmd: &str,
+        manager: bool,
+        args: Values,
+    ) -> Result<Reply> {
         let (_, source) = app
             .discord_commands(7)
             .into_iter()
@@ -125,18 +136,19 @@ mod tests {
         let origin = Origin::Discord {
             source: &source,
             user: 9,
-            channel: 4,
+            channel,
             elapsed: 1,
             attachment_limit: 1024,
             can_manage: manager,
         };
-        app.run(7, origin, cmd, Values::new()).await
+        app.run(7, origin, cmd, args).await
     }
     async fn detect(app: &App, text: &str) -> Result<Vec<String>> {
         let mut cards = vec![];
         for watch in app.watchers(7, 4)? {
             match app.watch_reply(watch, 9, text.to_owned()).await? {
                 None => {}
+                Some(Reply::Text(text)) => cards.push(text),
                 Some(Reply::Embed { embed, .. }) => cards.push(crate::embed_text(&embed)),
                 _ => panic!("unexpected output"),
             }
@@ -156,7 +168,7 @@ mod tests {
                 &zip,
                 Delivery::Local {
                     digest: package::digest(&zip),
-                    grants: [policy::WATCH.to_owned()].into(),
+                    grants: policy::required(&app.inspect(&zip)?.manifest),
                 },
                 Values::new(),
                 Values::new(),
@@ -185,21 +197,52 @@ mod tests {
                 .await?
                 .is_empty()
         );
-        let mut pending = app.watchers(7, 4)?;
         let verse = "寝る前に動画をひとつもう朝だ";
-        let cards = detect(&app, verse).await?;
-        assert_eq!(cards.len(), 1);
-        assert!(cards[0].contains("ねるまえに　どうがをひとつ　もうあさだ"));
-        // A concurrent match must check the cooldown again after Wasm finishes.
-        let second = pending.pop().unwrap();
-        assert_eq!(second.call.package.manifest.id, "senryu");
-        assert!(app.watch_reply(second, 9, verse.into()).await?.is_none());
+        assert_eq!(
+            detect(&app, verse).await?,
+            ["川柳を検知！\n「寝る前に\n動画をひとつ\nもう朝だ」"]
+        );
+        // Simultaneous posts during a quiet period must both be recorded.
+        let next = || {
+            app.watchers(7, 4)
+                .unwrap()
+                .into_iter()
+                .find(|w| w.call.package.manifest.id == "senryu")
+                .unwrap()
+        };
+        let (a, b) = tokio::join!(
+            app.watch_reply(next(), 10, "会議中猫が画面に入ってく".into()),
+            app.watch_reply(next(), 11, "古池や蛙飛びこむ水の音".into())
+        );
+        assert!(a?.is_none() && b?.is_none());
         let cards = detect(&app, "竹やぶ焼けた！").await?;
         assert_eq!(cards.len(), 1);
         assert!(cards[0].contains("たけや **ぶ** やけた"));
         drop(app);
         let app = open(dir.path())?;
-        let pending = app.watchers(7, 4)?.pop().unwrap();
+        let Reply::Embed { embed, .. } = run(&app, "senryu list", false).await? else {
+            panic!("expected saved verses")
+        };
+        let history = crate::embed_text(&embed);
+        for entry in [
+            "<@9>\n「寝る前に\n動画をひとつ\nもう朝だ」",
+            "<@10>\n「会議中\n猫が画面に\n入ってく」",
+            "<@11>\n「古池や\n蛙飛びこむ\n水の音」",
+        ] {
+            assert!(history.contains(entry), "{history}");
+        }
+        assert_eq!(history.matches("<@").count(), 3);
+        let Reply::Embed { embed, .. } =
+            run_in(&app, 5, "senryu list", false, Values::new()).await?
+        else {
+            panic!("expected empty collection")
+        };
+        assert!(crate::embed_text(&embed).contains("まだ句がありません"));
+        let pending = app
+            .watchers(7, 4)?
+            .into_iter()
+            .find(|w| w.call.package.manifest.id == "senryu")
+            .unwrap();
         run(&app, "senryu disable", true).await?;
         assert!(app.watch_reply(pending, 9, verse.into()).await.is_err());
         assert!(detect(&app, verse).await?.is_empty());
@@ -207,10 +250,17 @@ mod tests {
         app.change(7, &app.view(7)?.revision, "kaibun", Change::Enable)?;
         assert!(app.watchers(7, 4)?.is_empty());
         run(&app, "senryu enable", true).await?;
-        let cards = detect(&app, "会議中 猫が画面に 入ってく みんなの顔が 笑顔に変わる").await?;
-        assert!(
-            cards.first().is_some_and(|s| s.contains("一首")),
-            "{cards:?}"
+        let tanka = "会議中 猫が画面に 入ってく みんなの顔が 笑顔に変わる";
+        assert!(detect(&app, tanka).await?.is_empty());
+        app.change(
+            7,
+            &app.view(7)?.revision,
+            "senryu",
+            Change::Settings([("detect_tanka".to_owned(), "true".to_owned())].into()),
+        )?;
+        assert_eq!(
+            detect(&app, tanka).await?,
+            ["短歌を検知！\n「会議中\n猫が画面に\n入ってく\nみんなの顔が\n笑顔に変わる」"]
         );
         Ok(())
     }

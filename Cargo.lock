@@ -4062,6 +4062,7 @@ version = "0.1.0"
 dependencies = [
  "nelfie-kotoba",
  "nelfie-sdk",
+ "serde_json",
 ]
 
 [[package]]

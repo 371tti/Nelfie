@@ -128,7 +128,7 @@ cargo plugin run --package dist/my-hello-0.1.0.zip /hello say name:そら
 [川柳](../plugins/senryu/src/lib.rs)と[回文](../plugins/kaibun/src/lib.rs)は、引数なしのコマンドに `uses = "discord.messages.watch"` を指定しています。Message Content Intent が有効な Bot で、チャンネルまたはサーバーを管理できる人が開始できます。
 
 - `ctx.watch_messages(Some(true))?` で、実行中のコマンドをこのチャンネルでの受け取り先にします。プラグインごとに1チャンネル1コマンドです。設定変更はコマンドが正常にテキストを返した時点で確定します。`ctx.notice(...)` で見出しを付けられます。
-- 以後の新着本文は同じコマンドの `ctx.message` に入ります。反応しない場合は `CommandResponse::Ignore` を返します。返信はボタンなしのテキストか埋め込みを1件だけ返せます。返信後15秒間は同じチャンネルからこのプラグインへの通知を休止します。
+- 以後の新着本文は同じコマンドの `ctx.message` に入ります。反応しない場合は `CommandResponse::Ignore` を返します。返信はボタンなしのテキストか埋め込みを1件だけ返せます。返信後15秒間は同じチャンネルでの自動返信を控えます。`storage.channel` を併用したコマンドには引き続き新着本文を渡し、`CommandResponse::SaveChannel((data, SavedReply::Text(text)))` で記録を更新できます。
 - 同じ権限のコマンドから `ctx.watch_messages(None)?` で現在の状態を取得し、`ctx.watch_messages(Some(false))?` で停止します。プラグインの無効化・更新でも停止します。
 - メンション購読や VC の開始には別のコマンドを使ってください。チャンネルの履歴や添付は渡りません。本文の検知に伴う保存や外部 API の利用には、それぞれ該当する権限が必要です。
 

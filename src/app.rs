@@ -999,16 +999,17 @@ impl App {
         let id = &call.package.manifest.id;
         let conversation =
             input.focused.is_none() && call.command.uses.iter().any(|id| id == policy::CONTEXT);
-        // Only records shared with interactive controls need a channel queue.
-        // Other commands (e.g. clearing a running conversation) can still invalidate a snapshot.
+        // Serialize channel writes from controls and incoming posts. Other commands
+        // (e.g. clearing a running conversation) can still invalidate a snapshot.
         let interactive = input.focused.is_none()
             && call.command.uses.iter().any(|s| s == policy::CHANNEL)
-            && call
-                .package
-                .manifest
-                .actions
-                .iter()
-                .any(|action| action.uses.iter().any(|s| s == policy::CHANNEL));
+            && (call.command.uses.iter().any(|id| id == policy::WATCH)
+                || call
+                    .package
+                    .manifest
+                    .actions
+                    .iter()
+                    .any(|action| action.uses.iter().any(|s| s == policy::CHANNEL)));
         let _turn = if conversation || interactive {
             Some(self.0.conversations.enter(self, guild, call, actor).await?)
         } else {

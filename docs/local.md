@@ -29,7 +29,7 @@ OAuth2 の設定を省略するとログインはループバック限定です�
 | [time-tool](../plugins/time-tool/src/lib.rs) | スラッシュコマンドを登録せず、指定した地域の現在時刻を返す。`chat` の「任意 API」で許可し、`/chat ask` の `tool` から選択 |
 | [ping](../plugins/ping/src/lib.rs) | `cargo plugin run --project plugins/ping /ping --initial-response-ms 42` |
 | [quiz](../plugins/quiz/src/lib.rs) | `cargo plugin run --project plugins/quiz /quiz play answer number:1 text:東京 hint:true` |
-| [senryu](../plugins/senryu/src/lib.rs) | `cargo plugin run --project plugins/senryu /senryu check text:寝る前に動画をひとつもう朝だ` · [自動検知](kotoba.md) |
+| [senryu](../plugins/senryu/src/lib.rs) | `cargo plugin run --project plugins/senryu /senryu check text:寝る前に動画をひとつもう朝だ` · [自動検知と句集](kotoba.md) |
 | [kaibun](../plugins/kaibun/src/lib.rs) | `cargo plugin run --project plugins/kaibun /kaibun check text:竹やぶ焼けた` · [自動検知](kotoba.md) |
 | [poll](../plugins/poll/src/lib.rs) | [投票](community.md#投票)を開き、ボタンで投票・変更・取り消し |
 | [giveaway](../plugins/giveaway/src/lib.rs) | [抽選](community.md#プレゼント抽選)に応募し、締切後に当選者を確定 |

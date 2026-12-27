@@ -64,7 +64,13 @@ mod commands {
     #[command(path = "kaibun enable", uses = "discord.messages.watch")]
     fn enable(ctx: &Context) -> Result<Reply, String> {
         let Some(text) = &ctx.message else {
-            return words::watch(ctx, "回文", true);
+            return words::watch(
+                ctx,
+                "回文",
+                Some(
+                    "このチャンネルの新しい投稿を読み、回文を見つけたときだけ返信します。本文は保存せず、外部にも送りません。自動返信は15秒に1回までです。",
+                ),
+            );
         };
         let Some(read) = Reading::parse(text) else {
             return Ok(Reply::Ignore);
@@ -85,7 +91,7 @@ mod commands {
     /// このチャンネルの回文の自動検知を停止します（管理者用）。
     #[command(path = "kaibun disable", uses = "discord.messages.watch")]
     fn disable(ctx: &Context) -> Result<Reply, String> {
-        words::watch(ctx, "回文", false)
+        words::watch(ctx, "回文", None)
     }
 
     /// このチャンネルで回文を検知しているか確認します。

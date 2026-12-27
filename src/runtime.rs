@@ -694,7 +694,12 @@ impl Runtime {
         );
         if request.message.is_some() && allowed(crate::policy::WATCH) {
             ensure!(
-                matches!(output, CommandResponse::Text(_) | CommandResponse::Ignore),
+                matches!(
+                    output,
+                    CommandResponse::Text(_)
+                        | CommandResponse::Ignore
+                        | CommandResponse::SaveChannel((_, SavedReply::Text(_)))
+                ),
                 "投稿の検知にはテキスト・埋め込み・無応答のいずれかを指定してください"
             );
         }
