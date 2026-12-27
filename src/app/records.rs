@@ -230,6 +230,10 @@ impl App {
                     &cmd.name == name && cmd.uses.iter().any(|scope| scope == policy::MENTIONS)
                 })
                 .context("購読設定が不正です")?;
+            // A subscription to text mentions alone does not authorize new event types.
+            if turn.requires_context && !cmd.uses.iter().any(|s| s == policy::CONTEXT) {
+                return Ok(None);
+            }
             Invocation::new(plugin, cmd.clone(), String::new())
         };
         call.channel = Some(channel);

@@ -16,6 +16,7 @@ use twilight_model::channel::Attachment;
 #[derive(Default)]
 pub(crate) struct Turn {
     pub text: String,
+    pub requires_context: bool,
     pub metadata: String,
     pub attachments: Vec<Attachment>,
     pub progress: Option<mpsc::Sender<String>>,

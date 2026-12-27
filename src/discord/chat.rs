@@ -36,14 +36,16 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
         msg.kind == MessageType::Reply && p.channel_id == msg.channel_id && p.webhook_id.is_none()
     });
     let reply = parent.is_some_and(|p| p.author.id.get() == bot);
-    if !reply && !msg.mentions.iter().any(|u| u.id.get() == bot) {
+    let mentioned = msg.mentions.iter().any(|u| u.id.get() == bot);
+    if !reply && !mentioned {
         return None;
     }
     let text = msg
         .content
         .replace(&format!("<@{bot}>"), "")
         .replace(&format!("<@!{bot}>"), "");
-    if !reply && text == msg.content {
+    let explicit = mentioned && text != msg.content;
+    if !reply && !explicit {
         return None;
     }
     let text = text.trim();
@@ -71,6 +73,7 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
     });
     Some(Turn {
         text: text.to_owned(),
+        requires_context: !explicit || text.is_empty(),
         metadata: metadata.to_string(),
         attachments: msg.attachments.clone(),
         progress: None,
@@ -195,6 +198,7 @@ mod tests {
         msg.referenced_message = Some(Box::new(parent));
         let turn = incoming(1, 42, &msg).unwrap();
         assert_eq!(turn.text, "質問");
+        assert!(turn.requires_context);
         assert!(
             turn.metadata
                 .contains("https://discord.com/channels/1/9/99")
@@ -210,6 +214,7 @@ mod tests {
         msg.content = "<@!42> <@5> について".into();
         let turn = incoming(1, 42, &msg).unwrap();
         assert_eq!(turn.text, "<@5> について");
+        assert!(!turn.requires_context);
         assert!(turn.metadata.contains("yuki"));
         msg.author.bot = true;
         assert!(incoming(1, 42, &msg).is_none());
@@ -234,6 +239,7 @@ mod tests {
         .unwrap();
         let turn = incoming(1, 42, &msg).unwrap();
         assert_eq!(turn.attachments.len(), 1);
+        assert!(turn.requires_context);
         assert!(!turn.metadata.contains("secret"));
         msg.content.clear();
         assert!(incoming(1, 42, &msg).is_none());

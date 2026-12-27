@@ -105,5 +105,5 @@ VC の読み上げでは、Core が公式 API に `audio/L16` を要求します
 
 - `storage.personal` は Guild・導入先・チャンネル・本人に対応する `ctx.personal` を渡します。この権限を持つスラッシュコマンドは本人だけに返信します。`storage.channel` はチャンネル内で共有する `ctx.channel` を渡します。
 - `SavePersonal((value, text))` または `SaveChannel((value, text))` を返すと、Core は読み出し時のデータと照合してから保存し、テキストを返信します。空文字列で削除します。1 件 32 KiB、各領域 512 件までです。
-- `discord.mentions` を宣言した引数なしのコマンドから管理者が `Mentions((true, text))` を返すと、以後そのチャンネルでの明示的な Bot メンションと Bot への返信を同じコマンドの `ctx.message` に配送します。返信先は起点の投稿に固定します。購読はチャンネルごとに 1 つで、再起動後も保持し、パッケージ更新時は解除します。
+- `discord.mentions` を宣言した引数なしのコマンドから管理者が `Mentions((true, text))` を返すと、以後そのチャンネルでの本文付きの明示的な Bot メンションを同じコマンドの `ctx.message` に配送します。`discord.context` も許可した場合は、メンションなしの Bot 宛ての返信と画像だけの呼びかけも受信します。返信先は起点の投稿に固定します。購読はチャンネルごとに 1 つで、再起動後も保持し、パッケージ更新時は解除します。
 - [AI チャット](chat.md) の提供元は `http.openai.responses` を宣言します。この権限は公式 API の利用権限とは別に審査・承認し、外部への送信は指定した API のみに限定します。
