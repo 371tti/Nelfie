@@ -309,8 +309,8 @@ impl App {
             )
             .await?
         {
-            Output::Ignore => Ok(None),
-            Output::Playback(audio) => Ok(Some(audio)),
+            (Output::Ignore, _) => Ok(None),
+            (Output::Playback(audio), _) => Ok(Some(audio)),
             _ => anyhow::bail!("音声以外の応答は再生できません"),
         }
     }

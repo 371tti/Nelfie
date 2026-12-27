@@ -146,6 +146,8 @@ fn expand(mut module: ItemMod) -> syn::Result<TokenStream> {
                     stable = Some(meta.value()?.parse::<LitStr>()?.value());
                 } else if form && meta.path.is_ident("title") && title.is_none() {
                     title = Some(meta.value()?.parse::<LitStr>()?.value());
+                } else if meta.path.is_ident("uses") {
+                    uses.push(meta.value()?.parse::<LitStr>()?.value());
                 } else if callback {
                     return Err(meta.error("unknown or duplicate interaction option"));
                 } else if meta.path.is_ident("path") && path.is_none() {
@@ -164,8 +166,6 @@ fn expand(mut module: ItemMod) -> syn::Result<TokenStream> {
                     discoverable = true;
                 } else if slash && meta.path.is_ident("typing") {
                     uses.push("discord.typing".into());
-                } else if meta.path.is_ident("uses") {
-                    uses.push(meta.value()?.parse::<LitStr>()?.value());
                 } else {
                     return Err(meta.error("unknown or duplicate command option"));
                 }
@@ -323,7 +323,9 @@ fn expand(mut module: ItemMod) -> syn::Result<TokenStream> {
             let fixed = stable.is_some();
             let target = stable.unwrap_or(name);
             targets.push(quote! { pub const #function: &str = #target; });
-            actions.push(json!({"name":target,"fixed":fixed,"title":title,"fields":arguments}));
+            actions.push(
+                json!({"name":target,"fixed":fixed,"title":title,"fields":arguments,"uses":uses}),
+            );
             name = format!(":{target}");
         } else {
             let mut definition =

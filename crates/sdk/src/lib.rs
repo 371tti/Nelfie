@@ -47,6 +47,17 @@ pub struct Embed {
 }
 
 impl Embed {
+    /// Commit a channel record with this response, including its controls.
+    pub fn save_channel(self, value: String) -> Result<CommandResponse, String> {
+        let CommandResponse::Text(text) = dispatch::Response::into_response(self)? else {
+            unreachable!()
+        };
+        Ok(CommandResponse::SaveChannel((
+            value,
+            SavedReply::Text(text),
+        )))
+    }
+
     pub fn new(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
@@ -257,6 +268,11 @@ impl Context {
     }
 
     /// The state attached to the button that started this invocation.
+    /// Invoking Discord user, or None in a preview. Requires discord.actor.
+    pub fn actor_id(&self) -> Result<Option<UserId>, String> {
+        interactions::actor_id().map(|id| id.map(UserId))
+    }
+
     pub fn state(&self) -> String {
         interactions::state()
     }

@@ -29,6 +29,9 @@ OAuth2 の設定を省略するとログインはループバック限定です�
 | [time-tool](../plugins/time-tool/src/lib.rs) | スラッシュコマンドを登録せず、指定した地域の現在時刻を返す。`chat` の「任意 API」で許可し、`/chat ask` の `tool` から選択 |
 | [ping](../plugins/ping/src/lib.rs) | `cargo plugin run --project plugins/ping /ping --initial-response-ms 42` |
 | [quiz](../plugins/quiz/src/lib.rs) | `cargo plugin run --project plugins/quiz /quiz play answer number:1 text:東京 hint:true` |
+| [poll](../plugins/poll/src/lib.rs) | [投票](community.md#投票)を開き、ボタンで投票・変更・取り消し |
+| [giveaway](../plugins/giveaway/src/lib.rs) | [抽選](community.md#プレゼント抽選)に応募し、締切後に当選者を確定 |
+| [attendance](../plugins/attendance/src/lib.rs) | [出欠確認](community.md#出欠確認)を作成し、回答者とキャンセル待ちを確認 |
 | [openai-provider](../plugins/openai-provider/src/lib.rs) | API キーと使用を許可するモデルを設定して有効化。既定は `gpt-6-luna`。セルフホストでも利用可能 |
 | [chat](../plugins/chat/src/lib.rs) | `/chat ask` で個人会話、`/chat enable` でメンション応答を開始。`/chat context` で固定メモ、`/chat compact` で履歴の要約、`/chat profile` で回答の好み、`/chat memory` で好みや喋り方の自動記憶を設定。[使い方と保存範囲](chat.md) |
 | [voicevox](../plugins/voicevox/src/lib.rs) | 公式ホストで話者一覧と合成 API を提供。先に有効化 |

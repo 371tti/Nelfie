@@ -1,0 +1,2 @@
+# @description 新規作成をチャンネルの管理権限を持つ人に限定します。参加は全員に開放されます。
+managers_only: true

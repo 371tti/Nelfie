@@ -331,6 +331,7 @@ const operations = new Map([
   ['storage.personal', {label: 'データ保存', title: '個人の会話データ', description: '本人とチャンネルごとに個人の会話データを読み書きする'}],
   ['storage.channel', {label: 'データ保存', title: 'チャンネルの共有データ', description: '実行したチャンネルの共有データを読み書きする'}],
   ['discord.mentions', {label: 'メンション・返信', title: 'メンションと返信への応答', description: '有効にしたチャンネルで Bot へのメンションと Bot 宛ての返信を受け取る'}],
+  ['discord.actor', {label: '操作ユーザー', title: '操作したユーザーの ID', description: 'コマンドやボタン、フォームを操作した本人の Discord ユーザー ID を取得する'}],
   ['discord.context', {label: '発言者・画像', title: '発言者、返信元、添付画像の利用', description: '発言者やメンション先の名前・ID、返信元の情報、添付・生成画像を会話に含める。連携先の AI にも送信できる'}],
   ['discord.progress', {label: '進捗表示', title: '返信中の進捗表示', description: '処理中に返信を更新する。最終結果は同じメッセージに表示する'}],
   ['http.openai.responses', {label: 'OpenAI 送信', title: 'OpenAI への送信', description: '入力と会話履歴を api.openai.com/v1/responses に送信する（設定した API キーの利用料金が発生します）'}],
@@ -378,6 +379,7 @@ function permission(plugin, scope, providers = plugin.providers, showUsage = tru
   const info = el('span', 'layout-stack permission-info')
   if (showUsage) {
     const from = plugin.commands.filter(c => c.uses?.includes(scope)).map(c => '/' + c.name)
+    for (const action of plugin.actions ?? []) if (action.uses?.includes(scope)) from.push((action.title ? 'フォーム ' : 'ボタン ') + action.name)
     for (const op of plugin.provides ?? []) if (op.uses.includes(scope)) from.push(op.name)
     if (from.length) info.append(el('small', 'layout-cluster permission-usage', '使用箇所',
       ...from.map(name => el('code', '', name))))

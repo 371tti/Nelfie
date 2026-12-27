@@ -203,6 +203,7 @@ impl Manifest {
         self.commands
             .iter()
             .flat_map(|c| &c.uses)
+            .chain(self.actions.iter().flat_map(|a| &a.uses))
             .chain(self.provides.iter().flat_map(|e| &e.uses))
     }
 

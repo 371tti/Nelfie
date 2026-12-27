@@ -60,6 +60,8 @@ pub struct Action {
     pub fixed: bool,
     pub title: Option<String>,
     pub fields: Vec<Argument>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -139,6 +141,14 @@ impl Manifest {
                 "操作 ID が不正または重複しています: {}",
                 action.name
             );
+            let mut scopes = HashSet::new();
+            for id in &action.uses {
+                ensure!(
+                    matches!(id.as_str(), crate::policy::CHANNEL | crate::policy::ACTOR)
+                        && scopes.insert(id),
+                    "ボタン・フォームの権限が不正または重複しています: {id}"
+                );
+            }
             if let Some(title) = &action.title {
                 ensure!(
                     !title.trim().is_empty()
@@ -224,6 +234,7 @@ pub enum Output {
 
 #[derive(Default)]
 pub struct Input {
+    pub actor: Option<u64>,
     pub args: BTreeMap<String, String>,
     pub settings: BTreeMap<String, String>,
     pub ms: Option<u64>,
@@ -239,6 +250,7 @@ pub struct Input {
 }
 
 struct Host {
+    actor: Option<u64>,
     display: Option<DisplayHint>,
     announcements: bool,
     embed: Option<Box<Embed>>,
@@ -376,6 +388,13 @@ impl services::Host for Host {
 }
 
 impl self::nelfie::plugin::interactions::Host for Host {
+    fn actor_id(&mut self) -> Result<Option<u64>, String> {
+        if !self.allowed.iter().any(|id| id == crate::policy::ACTOR) {
+            return Err("操作したユーザーの ID を取得する権限がありません".into());
+        }
+        Ok(self.actor)
+    }
+
     fn state(&mut self) -> String {
         self.state.clone()
     }
@@ -498,6 +517,7 @@ impl Runtime {
                 access: None,
                 display: None,
                 announcements: false,
+                actor: None,
                 allowed: Vec::new(),
                 preference: None,
                 failure: None,
@@ -607,6 +627,7 @@ impl Runtime {
         };
         let (mut store, guest) = self.instance(component).await?;
         let host = store.data_mut();
+        host.actor = input.actor;
         host.state = input.state;
         host.display = input.display;
         host.allowed = command.uses.clone();
@@ -632,6 +653,10 @@ impl Runtime {
             .map_err(|message| guest_error(store.data_mut(), message))?;
         let host = store.data_mut();
         let allowed = |op: &str| command.uses.iter().any(|id| id == op);
+        ensure!(
+            request.message.is_none() || host.buttons.is_empty(),
+            "投稿への応答にはボタンを付けられません"
+        );
         let preference = host.preference.take();
         ensure!(
             preference.is_none()
@@ -642,14 +667,24 @@ impl Runtime {
             "個人設定の同時保存には保存対象の応答が必要です"
         );
         if let Some(mut embed) = host.embed.take() {
-            let CommandResponse::Text(text) = output else {
-                anyhow::bail!("埋め込みはコマンドのテキスト応答でのみ使えます")
+            let (text, record) = match output {
+                CommandResponse::Text(text) => (text, None),
+                CommandResponse::SaveChannel((data, SavedReply::Text(text)))
+                    if allowed(crate::policy::CHANNEL) && data.len() <= 32768 =>
+                {
+                    (text, Some(data))
+                }
+                _ => anyhow::bail!("埋め込みの応答形式または保存データが不正です"),
             };
             if !text.is_empty() {
                 embed.description = Some(text);
             }
             twilight_validate::embed::embed(&embed)?;
-            return Ok(Output::Embed(embed, std::mem::take(&mut host.buttons)));
+            let reply = Output::Embed(embed, std::mem::take(&mut host.buttons));
+            return Ok(match record {
+                Some(data) => Output::SaveChannel(data, Box::new(reply), preference),
+                None => reply,
+            });
         }
         let valid_text = |s: &str| !s.trim().is_empty() && s.encode_utf16().count() <= 2000;
         let mut saved_reply = |value: &str, reply: SavedReply| -> Result<Box<Output>> {

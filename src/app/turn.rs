@@ -68,7 +68,8 @@ impl Conversations {
         actor: &Actor,
     ) -> Result<(OwnedMutexGuard<()>, Option<OwnedMutexGuard<()>>)> {
         let scope = Scope::new(guild, call, actor);
-        let conversation = self.lock(scope.clone()).await?;
+        let chat = call.command.uses.iter().any(|id| id == policy::CONTEXT);
+        let conversation = self.lock(scope.clone(), chat).await?;
         // Enabled memory shares one settings record across the user's channels.
         // Lock it after the conversation, never in reverse order.
         let profile = if let Actor::Discord(user) = actor
@@ -84,21 +85,23 @@ impl Conversations {
                 private: Some(format!("profile/{user}")),
                 ..scope
             };
-            Some(self.lock(key).await?)
+            Some(self.lock(key, chat).await?)
         } else {
             None
         };
         Ok((conversation, profile))
     }
 
-    async fn lock(&self, key: Scope) -> Result<OwnedMutexGuard<()>> {
+    async fn lock(&self, key: Scope, chat: bool) -> Result<OwnedMutexGuard<()>> {
         let lock = {
             let mut locks = self.0.lock().unwrap();
             locks.retain(|_, lock| lock.strong_count() > 0);
             let entry = locks.entry(key).or_default();
             ensure!(
-                entry.strong_count() < 8,
-                UserError("この会話の応答待ちが上限に達しました。".into())
+                entry.strong_count() < if chat { 8 } else { 32 },
+                UserError(
+                    "処理の順番待ちが上限に達しました。少し待ってから再試行してください。".into()
+                )
             );
             entry.upgrade().unwrap_or_else(|| {
                 let lock = Arc::new(AsyncMutex::new(()));
@@ -106,9 +109,12 @@ impl Conversations {
                 lock
             })
         };
-        tokio::time::timeout(Duration::from_secs(300), lock.lock_owned())
-            .await
-            .map_err(|_| UserError("会話の順番待ちがタイムアウトしました。".into()).into())
+        tokio::time::timeout(
+            Duration::from_secs(if chat { 300 } else { 2 }),
+            lock.lock_owned(),
+        )
+        .await
+        .map_err(|_| UserError("処理の順番待ちがタイムアウトしました。".into()).into())
     }
 }
 

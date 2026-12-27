@@ -1,0 +1,8 @@
+# @description 新規作成をチャンネルの管理権限を持つ人に限定します。参加は全員に開放されます。
+managers_only: false
+
+# @description 開催日時を入力するときの UTC からの時差（分）。日本は 540 です。表示は各参加者の現地時刻になります。
+# @min -720
+# @max 840
+# @required
+utc_offset_minutes: 540

@@ -31,6 +31,8 @@ pub(super) struct Pending {
     action: String,
     state: String,
     expires_ms: u64,
+    #[serde(default)]
+    channel: Option<u64>,
     actor: Actor,
     everyone: bool,
     pub(super) submit: bool,
@@ -63,6 +65,43 @@ impl Installed {
                 self.saved.pending.insert(id.clone(), item.clone());
             }
         }
+    }
+
+    pub(super) fn issue_buttons(
+        &mut self,
+        actor: &Actor,
+        channel: Option<u64>,
+        buttons: Vec<Button>,
+    ) -> Result<Vec<Control>> {
+        let time = now_ms();
+        self.saved.pending.retain(|_, item| item.expires_ms > time);
+        buttons
+            .into_iter()
+            .map(|button| {
+                // An enabled installation has exact grants for its verified actions.
+                ensure!(
+                    self.package
+                        .manifest
+                        .actions
+                        .iter()
+                        .any(|a| a.name == button.action),
+                    "未宣言のボタンです"
+                );
+                let custom_id = self.issue(Pending {
+                    action: button.action,
+                    channel,
+                    state: button.state,
+                    expires_ms: time + 1000 * u64::from(button.ttl_seconds),
+                    actor: actor.clone(),
+                    everyone: button.everyone,
+                    submit: false,
+                })?;
+                Ok(Control {
+                    label: button.label,
+                    custom_id,
+                })
+            })
+            .collect()
     }
 
     fn issue(&mut self, item: Pending) -> Result<String> {
@@ -112,50 +151,6 @@ impl App {
             Ok(result)
         })
         .await?
-    }
-
-    pub(super) async fn issue_buttons(
-        &self,
-        guild: u64,
-        id: String,
-        source: String,
-        actor: Actor,
-        buttons: Vec<Button>,
-    ) -> Result<Vec<Control>> {
-        self.controls(guild, id, move |plugin, time| {
-            ensure!(
-                plugin.revision == source,
-                "実行中にプラグインが変更されました"
-            );
-            buttons
-                .into_iter()
-                .map(|button| {
-                    // An enabled installation has exact grants for its verified actions.
-                    ensure!(
-                        plugin
-                            .package
-                            .manifest
-                            .actions
-                            .iter()
-                            .any(|a| a.name == button.action),
-                        "未宣言のボタンです"
-                    );
-                    let custom_id = plugin.issue(Pending {
-                        action: button.action,
-                        state: button.state,
-                        expires_ms: time + 1000 * u64::from(button.ttl_seconds),
-                        actor: actor.clone(),
-                        everyone: button.everyone,
-                        submit: false,
-                    })?;
-                    Ok(Control {
-                        label: button.label,
-                        custom_id,
-                    })
-                })
-                .collect()
-        })
-        .await
     }
 
     pub async fn interact(
@@ -222,9 +217,10 @@ impl App {
                     name: format!(":{}", action.name),
                     description: String::new(),
                     arguments: action.fields.clone(),
-                    uses: vec![],
+                    uses: action.uses.clone(),
                 };
-                let call = Invocation::new(plugin, command, item.state.clone());
+                let mut call = Invocation::new(plugin, command, item.state.clone());
+                call.channel = item.channel;
                 if item.submit {
                     plugin.saved.pending.remove(&token);
                 }

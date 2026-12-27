@@ -20,6 +20,7 @@ pub const OPTIONAL_API: &str = "api.optional";
 pub const TYPING: &str = "discord.typing";
 pub const PERSONAL: &str = "storage.personal";
 pub const CHANNEL: &str = "storage.channel";
+pub const ACTOR: &str = "discord.actor";
 pub const CONTEXT: &str = "discord.context";
 pub const PROGRESS: &str = "discord.progress";
 pub const MENTIONS: &str = "discord.mentions";
@@ -40,6 +41,7 @@ pub fn builtin(id: &str) -> bool {
             | CHANNEL
             | MENTIONS
             | TYPING
+            | ACTOR
             | CONTEXT
             | PROGRESS
     )
@@ -85,7 +87,7 @@ pub fn permissions(manifest: &Manifest) -> Permissions {
         .map(|id| {
             let level = match id.as_str() {
                 TYPING | PROGRESS | "discord.buttons" | "discord.forms" => 1,
-                SETTINGS | PERSONAL | CHANNEL | OPTIONAL_API => 2,
+                SETTINGS | PERSONAL | CHANNEL | ACTOR | OPTIONAL_API => 2,
                 name if name.contains('/') => 2,
                 _ => 3,
             };

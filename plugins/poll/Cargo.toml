@@ -1,0 +1,13 @@
+[package]
+name = "poll"
+version = "0.1.0"
+edition = "2024"
+description = "ボタン式の投票を作成します。1 人 1 票で、締切まで変更・取り消しができます。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+nelfie-community = { path = "../../crates/community" }
+serde = { version = "1", features = ["derive"] }

@@ -975,7 +975,7 @@ impl App {
             focused: Some(focused),
             ..Default::default()
         };
-        let Output::Choices(choices) = self
+        let (Output::Choices(choices), _) = self
             .execute(guild, &mut call, &actor, input, Destination::Attachment(0))
             .await?
         else {
@@ -991,11 +991,21 @@ impl App {
         actor: &Actor,
         mut input: Input,
         destination: Destination,
-    ) -> Result<Output> {
+    ) -> Result<(Output, Vec<Control>)> {
         let id = &call.package.manifest.id;
         let conversation =
             input.focused.is_none() && call.command.uses.iter().any(|id| id == policy::CONTEXT);
-        let _turn = if conversation {
+        // Only records shared with interactive controls need a channel queue.
+        // Other commands (e.g. clearing a running conversation) can still invalidate a snapshot.
+        let interactive = input.focused.is_none()
+            && call.command.uses.iter().any(|s| s == policy::CHANNEL)
+            && call
+                .package
+                .manifest
+                .actions
+                .iter()
+                .any(|action| action.uses.iter().any(|s| s == policy::CHANNEL));
+        let _turn = if conversation || interactive {
             Some(self.0.conversations.enter(self, guild, call, actor).await?)
         } else {
             None
@@ -1013,6 +1023,9 @@ impl App {
         input.settings = std::mem::take(&mut call.settings);
         input.state = std::mem::take(&mut call.state);
         input.can_manage = call.can_manage;
+        if let Actor::Discord(user) = actor {
+            input.actor = Some(*user);
+        }
         let snapshot = self.read_records(guild, call, actor, &mut input)?;
         let seconds = if input.focused.is_some() {
             2
@@ -1038,10 +1051,7 @@ impl App {
                 .is_some_and(|p| p.revision == call.revision),
             "実行中にプラグインが変更されました"
         );
-        if let Some(snapshot) = snapshot {
-            return self.save_records(guild, call, snapshot, output);
-        }
-        Ok(output)
+        self.commit_response(guild, call, actor, snapshot, output)
     }
 
     async fn invoke(
@@ -1058,7 +1068,7 @@ impl App {
             ms,
             ..Default::default()
         };
-        let output = self
+        let (output, buttons) = self
             .execute(
                 guild,
                 &mut call,
@@ -1067,21 +1077,9 @@ impl App {
                 Destination::Attachment(max_file),
             )
             .await?;
-        let id = &call.package.manifest.id;
         match output {
-            Output::Embed(embed, items) => {
-                let buttons = if items.is_empty() {
-                    vec![]
-                } else {
-                    self.issue_buttons(guild, id.clone(), call.revision, actor, items)
-                        .await?
-                };
-                Ok(Reply::Embed { embed, buttons })
-            }
-            Output::Text(content, buttons) if !buttons.is_empty() => {
-                let buttons = self
-                    .issue_buttons(guild, id.clone(), call.revision, actor, buttons)
-                    .await?;
+            Output::Embed(embed, _) => Ok(Reply::Embed { embed, buttons }),
+            Output::Text(content, _) if !buttons.is_empty() => {
                 Ok(Reply::Buttons { content, buttons })
             }
             Output::Text(text, _) => Ok(Reply::Text(text)),

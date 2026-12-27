@@ -137,6 +137,10 @@ async fn main() -> Result<()> {
                 ..Default::default()
             };
             let output = rt.invoke(&plugin.component, cmd, input, None).await?;
+            let output = match output {
+                nelfie::runtime::Output::SaveChannel(_, reply, _) => *reply,
+                other => other,
+            };
             let (text, buttons) = match output {
                 nelfie::runtime::Output::Text(text, buttons) => (text, buttons),
                 nelfie::runtime::Output::Embed(embed, buttons) => {

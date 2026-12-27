@@ -109,27 +109,38 @@ impl App {
         }))
     }
 
-    pub(super) fn save_records(
+    // A failed control reservation must not leave an open activity without buttons.
+    pub(super) fn commit_response(
         &self,
         guild: u64,
         call: &Invocation,
-        snapshot: Snapshot,
-        output: Output,
-    ) -> Result<Output> {
-        if !matches!(
+        actor: &Actor,
+        snapshot: Option<Snapshot>,
+        mut output: Output,
+    ) -> Result<(Output, Vec<super::Control>)> {
+        let writes = matches!(
             output,
             Output::SavePersonal(..)
                 | Output::SaveChannel(..)
                 | Output::Mentions(..)
                 | Output::Preference(..)
-        ) {
-            return Ok(output);
+        );
+        let message = match &mut output {
+            Output::SaveChannel(_, reply, _) => reply.as_mut(),
+            other => other,
+        };
+        let buttons = match message {
+            Output::Embed(_, items) | Output::Text(_, items) => std::mem::take(items),
+            _ => vec![],
+        };
+        if !writes && buttons.is_empty() {
+            return Ok((output, vec![]));
         }
         let id = &call.package.manifest.id;
         let mut state = self.guild(guild)?;
         let mut next = state.clone();
-        let channel = snapshot.channel;
         if matches!(output, Output::Mentions(true, _)) {
+            let channel = snapshot.as_ref().unwrap().channel;
             ensure!(
                 !next
                     .plugins
@@ -138,71 +149,20 @@ impl App {
                 UserError("このチャンネルには別のメンション応答が設定されています。".into())
             );
         }
-        let saved = &mut next
+        let plugin = next
             .plugins
             .get_mut(id)
             .filter(|p| p.revision == call.revision)
-            .context("設定が変更されました")?
-            .saved;
-        let data = &mut saved.records;
-        ensure!(
-            (matches!(output, Output::SavePersonal(..))
-                || snapshot
-                    .shared
-                    .as_ref()
-                    .is_none_or(|old| old.as_ref() == data.channels.get(&channel)))
-                && snapshot
-                    .personal
-                    .as_ref()
-                    .is_none_or(|(key, old)| old.as_ref() == data.personal.get(key))
-                && snapshot.subscription.as_ref() == data.mentions.get(&channel)
-                && snapshot
-                    .preference
-                    .as_ref()
-                    .is_none_or(|(user, old)| old.as_ref() == saved.preferences.get(user)),
-            UserError("処理中にデータが更新されました。もう一度実行してください。".into())
-        );
-        let (reply, preference) = match output {
-            Output::Preference(value, text) => (Output::Text(text, vec![]), Some(value)),
-            Output::SavePersonal(value, reply, preference) => {
-                Records::write(&mut data.personal, snapshot.personal.unwrap().0, value)?;
-                (*reply, preference)
-            }
-            Output::SaveChannel(value, reply, preference) => {
-                Records::write(&mut data.channels, channel, value)?;
-                (*reply, preference)
-            }
-            Output::Mentions(enabled, text) => {
-                ensure!(
-                    channel != 0,
-                    UserError("メンションの設定は Discord で行ってください。".into())
-                );
-                if enabled {
-                    Records::write(&mut data.mentions, channel, call.command.name.clone())?;
-                } else {
-                    data.mentions.remove(&channel);
-                }
-                (Output::Text(text, vec![]), None)
-            }
-            _ => unreachable!(),
-        };
-        if let Some(value) = preference {
-            let (user, _) = snapshot.preference.context(UserError(
-                "個人設定の変更は Discord で実行してください。".into(),
-            ))?;
-            if value.is_empty() {
-                saved.preferences.remove(&user);
-            } else {
-                ensure!(
-                    saved.preferences.len() < 10000 || saved.preferences.contains_key(&user),
-                    "個人設定の上限です"
-                );
-                saved.preferences.insert(user, value);
-            }
+            .context("設定が変更されました")?;
+        if writes {
+            output = snapshot
+                .unwrap()
+                .apply(&mut plugin.saved, &call.command.name, output)?;
         }
+        let controls = plugin.issue_buttons(actor, call.channel, buttons)?;
         next.commit(&self.0.storage, guild)?;
         *state = next;
-        Ok(reply)
+        Ok((output, controls))
     }
 
     pub(crate) async fn mention(
@@ -252,7 +212,7 @@ impl App {
             super::Destination::Attachment(super::MAX_FILE),
         );
         tokio::pin!(run);
-        let output = tokio::select! {
+        let (output, _) = tokio::select! {
             biased;
             result = &mut run => result?,
             _ = typing, if show_typing => run.await?,
@@ -267,5 +227,68 @@ impl App {
             Output::Ignore => Ok(None),
             _ => anyhow::bail!("メンションにはテキスト・埋め込み・添付で返信してください"),
         }
+    }
+}
+
+impl Snapshot {
+    fn apply(self, saved: &mut super::Saved, command: &str, output: Output) -> Result<Output> {
+        let channel = self.channel;
+        let data = &mut saved.records;
+        ensure!(
+            (matches!(output, Output::SavePersonal(..))
+                || self
+                    .shared
+                    .as_ref()
+                    .is_none_or(|old| old.as_ref() == data.channels.get(&channel)))
+                && self
+                    .personal
+                    .as_ref()
+                    .is_none_or(|(key, old)| old.as_ref() == data.personal.get(key))
+                && self.subscription.as_ref() == data.mentions.get(&channel)
+                && self
+                    .preference
+                    .as_ref()
+                    .is_none_or(|(user, old)| old.as_ref() == saved.preferences.get(user)),
+            UserError("処理中にデータが更新されました。もう一度実行してください。".into())
+        );
+        let (reply, preference) = match output {
+            Output::Preference(value, text) => (Output::Text(text, vec![]), Some(value)),
+            Output::SavePersonal(value, reply, preference) => {
+                Records::write(&mut data.personal, self.personal.unwrap().0, value)?;
+                (*reply, preference)
+            }
+            Output::SaveChannel(value, reply, preference) => {
+                Records::write(&mut data.channels, channel, value)?;
+                (*reply, preference)
+            }
+            Output::Mentions(enabled, text) => {
+                ensure!(
+                    channel != 0,
+                    UserError("メンションの設定は Discord で行ってください。".into())
+                );
+                if enabled {
+                    Records::write(&mut data.mentions, channel, command.to_owned())?;
+                } else {
+                    data.mentions.remove(&channel);
+                }
+                (Output::Text(text, vec![]), None)
+            }
+            _ => unreachable!(),
+        };
+        if let Some(value) = preference {
+            let (user, _) = self.preference.context(UserError(
+                "個人設定の変更は Discord で実行してください。".into(),
+            ))?;
+            if value.is_empty() {
+                saved.preferences.remove(&user);
+            } else {
+                ensure!(
+                    saved.preferences.len() < 10000 || saved.preferences.contains_key(&user),
+                    "個人設定の上限です"
+                );
+                saved.preferences.insert(user, value);
+            }
+        }
+        Ok(reply)
     }
 }

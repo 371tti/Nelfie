@@ -207,6 +207,15 @@ fn answer(ctx: &Context, #[arg("感想")] text: String) -> String {
 - フォームには `String` または `Option<String>` を 1〜5 個指定します。1 応答のボタンは最大 5 個、各 `.state()` は 1024 バイトまでです。状態は Core が保存するため、Secret を入れないでください。ボタンと未送信のフォームを合わせて 1 導入あたり最大 1024 件です。
 - SDK の宣言に応じて `discord.buttons` と `discord.forms` の許可が必要になります。セルフホストでも使用できます。公式ホストではパッケージの審査も必要です。
 
+### ボタンで共有データを更新する
+
+[投票・抽選・出欠確認](community.md) のようにチャンネル全員で使う操作では、コマンドとボタンのそれぞれに必要な権限を宣言します。
+
+- `#[button(id = "poll.vote.v1", uses = "storage.channel", uses = "discord.actor")]` では、ボタンを発行したチャンネルの `ctx.channel` と、押した本人の `ctx.actor_id()?` を利用できます。フォームにも同じ 2 つの権限を指定できます。親コマンドの権限は継承しません。
+- `ctx.actor_id()?` は Discord で `Some(UserId)`、Web UI と CLI で `None` を返します。Discord のプロフィールやほかのメンバーの情報は含みません。
+- `Embed::save_channel(value)` はチャンネル記録と応答用ボタンをまとめて保存します。ボタンを発行できなければ記録も変更しません。ボタンと共有する記録は同じチャンネル・導入先の中で順番に処理します。
+- 期限より早く受付を終了できる場合は、[募集ごとの ID](../crates/community/src/lib.rs) をボタンの状態に入れ、現行の募集と一致するか検証してください。[投票の実装](../plugins/poll/src/lib.rs) が参考になります。
+
 ## プラグインを別のリポジトリに移す
 
 独立したリポジトリに移す場合は `Cargo.toml` の SDK 依存を Git 参照に変更します。`[lib]` の `crate-type = ["cdylib"]` は残してください。
