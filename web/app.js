@@ -1111,7 +1111,7 @@ function updateApiFilter() {
   }
 }
 
-function setupAdmin() {
+function setupAdmin(status = $('#status')) {
   $('#admin').hidden = false
   const input = el('input', '')
   switchControl($('#admin-toggle'), input, me.admin, '管理者モード')
@@ -1125,7 +1125,7 @@ function setupAdmin() {
     } catch (error) {
       input.checked = me.admin
       input.disabled = false
-      feedback($('#status'), error.message, true)
+      feedback(status, error.message, true)
     }
   }
   if (me.admin && writable) {
@@ -1564,6 +1564,11 @@ async function start() {
   }
   if (!guild) {
     $('#session').textContent = requested ? 'この Guild を管理する権限がありません。' : '管理できる Guild がありません。'
+    if (me.can_admin && !me.admin) {
+      $('#session').textContent = 'この Guild を開くには管理者モードをオンにしてください。'
+      setupAdmin($('#session'))
+      $('#welcome').append($('#admin'))
+    }
     const back = el('a', 'ui-button-secondary', 'Guild 管理に戻る')
     back.href = '/'
     if (!me.guilds.length) {back.href = '/registry'; back.textContent = 'レジストリへ'}

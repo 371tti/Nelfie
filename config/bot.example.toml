@@ -4,7 +4,8 @@ addr = "127.0.0.1:8080"
 web_dir = "web"          # Public static files only. Never put secrets here.
 data = "data/bot"        # Private guild data and the local encryption key.
 
-# Replace the example ID with your Discord guild IDs before connecting.
+# In live mode, use guilds = "all" to follow every server the Bot joins or leaves.
+# Use a list of server IDs to limit management and command sync to those servers.
 guilds = [101]
 # Additional Discord user IDs allowed to enable admin mode across ALL managed guilds.
 admin_ids = []

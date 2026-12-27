@@ -1,4 +1,4 @@
-use crate::registry::Profile;
+use crate::{App, registry::Profile};
 use anyhow::{Result, bail, ensure};
 use axum::{
     Json, Router,
@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
+use twilight_model::{guild::Permissions, user::CurrentUserGuild};
 
 const MAX_AGE: u64 = 3600;
 const STATE_AGE: u64 = 300;
@@ -29,9 +30,8 @@ pub struct Auth(Arc<Inner>);
 struct Inner {
     login: Login,
     client: Client,
-    guilds: Vec<u64>,
+    app: App,
     admins: Vec<u64>,
-    profiles: HashMap<u64, (String, Option<String>)>,
     local_upload: bool,
     sessions: Mutex<HashMap<String, Session>>,
     states: Mutex<HashMap<String, Instant>>,
@@ -65,13 +65,11 @@ pub(crate) struct Identity {
     pub admin: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 struct Guild {
     id: String,
     name: String,
     icon: Option<String>,
-    #[serde(skip_serializing)]
-    owner: bool,
 }
 
 type Api<T> = Result<T, Response>;
@@ -122,7 +120,7 @@ fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 impl Auth {
     pub async fn new(
         addr: SocketAddr,
-        guilds: Vec<u64>,
+        app: App,
         local_upload: bool,
         mut admins: Vec<u64>,
         bot: Option<&twilight_http::Client>,
@@ -197,7 +195,6 @@ impl Auth {
                 admins.push(id);
             }
         }
-        let mut profiles = HashMap::new();
         if let Some(bot) = bot {
             if matches!(login, Login::Discord { .. }) {
                 let app = bot.current_user_application().await?.model().await?;
@@ -209,30 +206,23 @@ impl Auth {
                     admins.push(owner.get());
                 }
             }
-            for &id in &guilds {
+            for id in app.guilds() {
                 let guild = bot
                     .guild(twilight_model::id::Id::new(id))
                     .await?
                     .model()
                     .await?;
-                profiles.insert(id, (guild.name, guild.icon.map(|hash| hash.to_string())));
+                app.joined(id, guild.name, guild.icon.map(|hash| hash.to_string()))?;
             }
         }
-        Self::build(login, guilds, local_upload, admins, profiles)
+        Self::build(login, app, local_upload, admins)
     }
 
-    fn build(
-        login: Login,
-        guilds: Vec<u64>,
-        local_upload: bool,
-        admins: Vec<u64>,
-        profiles: HashMap<u64, (String, Option<String>)>,
-    ) -> Result<Self> {
+    fn build(login: Login, app: App, local_upload: bool, admins: Vec<u64>) -> Result<Self> {
         Ok(Self(Arc::new(Inner {
             login,
-            guilds,
+            app,
             admins,
-            profiles,
             local_upload,
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -316,21 +306,28 @@ impl Auth {
         response
     }
 
-    async fn owned(&self, token: &str) -> Api<Vec<Guild>> {
-        let mut guilds: Vec<Guild> = discord(
+    fn manageable(&self, guild: &CurrentUserGuild) -> bool {
+        self.0.app.manages(guild.id.get())
+            && (guild.owner || guild.permissions.contains(Permissions::ADMINISTRATOR))
+    }
+
+    async fn user_guilds(&self, token: &str) -> Api<Vec<Guild>> {
+        let guilds: Vec<CurrentUserGuild> = discord(
             self.0
                 .client
                 .get(format!("{API}/users/@me/guilds?limit=200"))
                 .bearer_auth(token),
         )
         .await?;
-        guilds.retain(|g| {
-            g.owner
-                && g.id
-                    .parse::<u64>()
-                    .is_ok_and(|id| self.0.guilds.contains(&id))
-        });
-        Ok(guilds)
+        Ok(guilds
+            .into_iter()
+            .filter(|g| self.manageable(g))
+            .map(|g| Guild {
+                id: g.id.to_string(),
+                name: g.name,
+                icon: g.icon.map(|v| v.to_string()),
+            })
+            .collect())
     }
 
     fn session(&self, headers: &HeaderMap) -> Api<Session> {
@@ -357,26 +354,18 @@ impl Auth {
         let session = self.session(headers)?;
         let guilds = match &self.0.login {
             Login::Discord { .. } if !session.user.admin => {
-                self.owned(session.token.as_deref().ok_or_else(unauthorized)?)
+                self.user_guilds(session.token.as_deref().ok_or_else(unauthorized)?)
                     .await?
             }
             _ => self
                 .0
-                .guilds
-                .iter()
-                .map(|id| {
-                    let (name, icon) = self
-                        .0
-                        .profiles
-                        .get(id)
-                        .cloned()
-                        .unwrap_or_else(|| ("ローカル Guild".to_owned(), None));
-                    Guild {
-                        id: id.to_string(),
-                        name,
-                        icon,
-                        owner: true,
-                    }
+                .app
+                .profiles()
+                .into_iter()
+                .map(|(id, name, icon)| Guild {
+                    id: id.to_string(),
+                    name,
+                    icon,
                 })
                 .collect(),
         };
@@ -384,11 +373,21 @@ impl Auth {
     }
 
     pub(crate) async fn authorize(&self, headers: &HeaderMap, guild: Option<u64>) -> Api<Identity> {
+        let session = self.session(headers)?;
         let Some(id) = guild else {
-            return Ok(self.session(headers)?.user);
+            return Ok(session.user);
         };
-        let (session, guilds) = self.identity(headers).await?;
-        if guilds.iter().any(|g| g.id == id.to_string()) {
+        if !self.0.app.manages(id) {
+            return Err(forbidden());
+        }
+        if session.user.admin
+            || matches!(self.0.login, Login::Local { .. })
+            || self
+                .user_guilds(session.token.as_deref().ok_or_else(unauthorized)?)
+                .await?
+                .iter()
+                .any(|g| g.id == id.to_string())
+        {
             Ok(session.user)
         } else {
             Err(forbidden())
@@ -596,15 +595,18 @@ mod tests {
 
     #[tokio::test]
     async fn local_session_is_scoped_and_logout_revokes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::open(dir.path().into(), &[42], false, Default::default()).unwrap();
+        app.joined(42, "テスト".into(), Some("icon-hash".into()))
+            .unwrap();
         let auth = Auth::build(
             Login::Local {
                 key: "secret".into(),
                 host: "127.0.0.1:9000".into(),
             },
-            vec![42],
+            app,
             true,
             vec![],
-            HashMap::from([(42, ("テスト".into(), Some("icon-hash".into())))]),
         )
         .unwrap();
         let api = auth.routes();
@@ -664,8 +666,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn admin_mode_is_opt_in_and_bound_to_the_authorized_session() {
+    #[test]
+    fn normal_access_requires_both_bot_membership_and_guild_administration() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::open_all(dir.path().into(), Default::default()).unwrap();
         let auth = Auth::build(
             Login::Discord {
                 id: "42".into(),
@@ -673,10 +677,48 @@ mod tests {
                 redirect: "https://example.org/auth/callback".into(),
                 secure: true,
             },
-            vec![42, 43],
+            app.clone(),
+            false,
+            vec![],
+        )
+        .unwrap();
+        let guild = |owner: bool, permissions: Permissions| {
+            serde_json::from_value::<CurrentUserGuild>(json!({
+                "id": "42", "name": "Guild", "icon": null, "features": [],
+                "owner": owner, "permissions": permissions.bits().to_string(),
+            }))
+            .unwrap()
+        };
+        let owner = guild(true, Permissions::empty());
+        let admin = guild(
+            false,
+            Permissions::ADMINISTRATOR | Permissions::VIEW_CHANNEL,
+        );
+        assert!(!auth.manageable(&owner));
+        assert!(!auth.manageable(&admin));
+        app.joined(42, "Guild".into(), None).unwrap();
+        assert!(auth.manageable(&owner));
+        assert!(auth.manageable(&admin));
+        assert!(!auth.manageable(&guild(false, Permissions::MANAGE_GUILD)));
+        assert!(!auth.manageable(&guild(false, Permissions::VIEW_CHANNEL)));
+        app.left(42);
+        assert!(!auth.manageable(&admin));
+    }
+
+    #[tokio::test]
+    async fn admin_mode_is_opt_in_and_bound_to_the_authorized_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::open_all(dir.path().into(), Default::default()).unwrap();
+        let auth = Auth::build(
+            Login::Discord {
+                id: "42".into(),
+                secret: "secret".into(),
+                redirect: "https://example.org/auth/callback".into(),
+                secure: true,
+            },
+            app.clone(),
             false,
             vec![1],
-            HashMap::new(),
         )
         .unwrap();
         let login = |id: u64| {
@@ -708,7 +750,9 @@ mod tests {
         assert!(!auth.authorize(&allowed, None).await.unwrap().admin);
         assert_eq!(toggle(other.clone(), true).await.unwrap_err().status(), 403);
         toggle(allowed.clone(), true).await.unwrap();
+        assert!(auth.identity(&allowed).await.unwrap().1.is_empty());
         for guild in [42, 43] {
+            assert!(app.joined(guild, format!("server-{guild}"), None).unwrap());
             assert!(auth.authorize(&allowed, Some(guild)).await.unwrap().admin);
         }
         assert_eq!(
@@ -718,6 +762,24 @@ mod tests {
                 .status(),
             403
         );
+        assert!(
+            !app.joined(42, "renamed".into(), Some("icon".into()))
+                .unwrap()
+        );
+        let (_, visible) = auth.identity(&allowed).await.unwrap();
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].name, "renamed");
+        assert_eq!(visible[0].icon.as_deref(), Some("icon"));
+        app.left(42);
+        assert_eq!(auth.identity(&allowed).await.unwrap().1.len(), 1);
+        assert_eq!(
+            auth.authorize(&allowed, Some(42))
+                .await
+                .unwrap_err()
+                .status(),
+            403
+        );
+        assert!(app.view(42).is_err());
         assert!(!auth.authorize(&other, None).await.unwrap().admin);
         toggle(allowed.clone(), false).await.unwrap();
         assert!(!auth.authorize(&allowed, None).await.unwrap().admin);
@@ -725,6 +787,8 @@ mod tests {
 
     #[tokio::test]
     async fn oauth_state_needs_same_browser_and_valid_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::open_all(dir.path().into(), Default::default()).unwrap();
         let auth = Auth::build(
             Login::Discord {
                 id: "42".into(),
@@ -732,10 +796,9 @@ mod tests {
                 redirect: "https://example.org/auth/callback".into(),
                 secure: true,
             },
-            vec![1],
+            app,
             false,
             vec![],
-            HashMap::new(),
         )
         .unwrap();
         let api = auth.routes();

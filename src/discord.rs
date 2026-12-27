@@ -536,6 +536,12 @@ pub async fn run(
     let mut intents = Intents::GUILD_MESSAGES;
     let mut events =
         EventTypeFlags::INTERACTION_CREATE | EventTypeFlags::READY | EventTypeFlags::MESSAGE_CREATE;
+    if app.discovers_guilds() || enable_voice {
+        intents |= Intents::GUILDS;
+        events |= EventTypeFlags::GUILD_CREATE
+            | EventTypeFlags::GUILD_DELETE
+            | EventTypeFlags::GUILD_UPDATE;
+    }
     if enable_voice {
         use twilight_model::oauth::ApplicationFlags;
         ensure!(
@@ -545,11 +551,8 @@ pub async fn run(
             )),
             "Developer Portal で Message Content Intent を有効にしてください"
         );
-        intents |= Intents::GUILDS | Intents::GUILD_VOICE_STATES | Intents::MESSAGE_CONTENT;
-        events |= EventTypeFlags::VOICE_SERVER_UPDATE
-            | EventTypeFlags::VOICE_STATE_UPDATE
-            | EventTypeFlags::GUILD_CREATE
-            | EventTypeFlags::GUILD_DELETE;
+        intents |= Intents::GUILD_VOICE_STATES | Intents::MESSAGE_CONTENT;
+        events |= EventTypeFlags::VOICE_SERVER_UPDATE | EventTypeFlags::VOICE_STATE_UPDATE;
     }
     let mut shard = Shard::new(ShardId::ONE, token, intents);
     if enable_voice {
@@ -557,22 +560,47 @@ pub async fn run(
     }
     let (stop, shutdown) = tokio::sync::watch::channel(());
     let mut workers = tokio::task::JoinSet::new();
-    for guild in std::iter::once(None).chain(app.guilds().into_iter().map(Some)) {
-        workers.spawn(sync::worker(
+    let writer = |guild| {
+        sync::worker(
             app.clone(),
             http.clone(),
             id,
             guild,
             test_mode,
             shutdown.clone(),
-        ));
+        )
+    };
+    for guild in std::iter::once(None).chain(app.guilds().into_iter().map(Some)) {
+        workers.spawn(writer(guild));
     }
     let gateway = async {
-        while let Some(event) = shard.next_event(events).await {
+        use twilight_model::gateway::payload::incoming::GuildCreate;
+        loop {
+            let event = tokio::select! {
+                Some(result) = workers.join_next() => {
+                    result??;
+                    continue;
+                }
+                event = shard.next_event(events) => match event {
+                    Some(event) => event,
+                    None => break,
+                },
+            };
             if let Ok(event) = &event {
+                // A create also carries the initial voice states. Register it first.
+                if let Event::GuildCreate(g) = event
+                    && let GuildCreate::Available(g) = g.as_ref()
+                    && app.joined(g.id.get(), g.name.clone(), g.icon.map(|v| v.to_string()))?
+                {
+                    workers.spawn(writer(Some(g.id.get())));
+                }
                 app.voice_event(event);
             }
             match event {
+                Ok(Event::GuildDelete(g)) if g.unavailable != Some(true) => app.left(g.id.get()),
+                Ok(Event::GuildUpdate(g)) if app.manages(g.id.get()) => {
+                    app.joined(g.id.get(), g.name.clone(), g.icon.map(|v| v.to_string()))?;
+                }
                 Ok(Event::MessageCreate(message))
                     if !message.author.bot
                         && message.webhook_id.is_none()
@@ -584,7 +612,7 @@ pub async fn run(
                     let Some(text) = mention_text(&message.content, bot.get()) else {
                         continue;
                     };
-                    if !app.guilds().contains(&guild) {
+                    if !app.manages(guild) {
                         continue;
                     }
                     let (app, http) = (app.clone(), http.clone());
@@ -627,7 +655,21 @@ pub async fn run(
                         }
                     });
                 }
-                Ok(Event::Ready(_)) => eprintln!("Discord Gateway に接続しました"),
+                Ok(Event::Ready(ready)) => {
+                    if app.discovers_guilds() {
+                        let current: std::collections::HashSet<_> =
+                            ready.guilds.iter().map(|g| g.id.get()).collect();
+                        for id in app.guilds() {
+                            if !current.contains(&id) {
+                                app.left(id);
+                            }
+                        }
+                    }
+                    eprintln!(
+                        "Discord Gateway に接続しました ({} Guild)",
+                        ready.guilds.len()
+                    );
+                }
                 Ok(Event::InteractionCreate(event))
                     if matches!(
                         event.kind,
@@ -658,11 +700,6 @@ pub async fn run(
     let mut outcome = tokio::select! {
         result = gateway => result,
         signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
-        Some(result) = workers.join_next() => match result {
-            Ok(Err(error)) => Err(error),
-            Err(error) => Err(error.into()),
-            Ok(Ok(())) => Err(anyhow::anyhow!("コマンド同期が終了しました")),
-        }
     };
     // Finish in-flight writes before removing test commands.
     drop(stop);

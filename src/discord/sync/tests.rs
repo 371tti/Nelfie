@@ -376,3 +376,40 @@ async fn a_stalled_guild_does_not_block_others_and_retries_without_an_edit() -> 
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn leaving_and_rejoining_retires_the_previous_command_writer() -> Result<()> {
+    use tokio::time::timeout;
+
+    let temp = tempfile::tempdir()?;
+    let app = App::open_all(temp.path().into(), Default::default())?;
+    assert!(app.joined(10, "first".into(), None)?);
+    let old = app.command_updates(10);
+    let (_, shutdown) = watch::channel(());
+    let client = Client::builder().proxy("127.0.0.1:1".into(), true).build();
+    let old_worker = worker(
+        app.clone(),
+        Arc::new(client),
+        Id::new(1),
+        Some(10),
+        false,
+        shutdown,
+    );
+    assert!(!app.joined(10, "renamed".into(), None)?);
+    app.left(10);
+    assert!(app.joined(10, "returned".into(), None)?);
+    let previous = old.borrow().clone();
+    app.finish_sync(10, &previous, Some(Routes::default()));
+    assert!(matches!(
+        app.view(10)?.discord_sync,
+        Some(Registration::Pending)
+    ));
+    assert!(old.has_changed().is_err());
+    timeout(Duration::from_secs(1), old_worker).await??;
+    assert!(app.command_updates(10).has_changed().is_ok());
+
+    let fixed = App::open(temp.path().join("local"), &[10], true, Default::default())?;
+    assert!(!fixed.joined(11, "unmanaged".into(), None)?);
+    assert!(!fixed.manages(11));
+    Ok(())
+}

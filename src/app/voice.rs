@@ -36,7 +36,7 @@ impl App {
             return;
         };
         if let Some(id) = event.guild_id()
-            && !self.0.guilds.contains_key(&id.get())
+            && !self.manages(id.get())
         {
             return;
         }

@@ -22,11 +22,12 @@ use crate::{
     storage::{Sealed, Storage},
 };
 use anyhow::{Context, Result, ensure};
+use parking_lot::{ArcMutexGuard, Mutex, RawMutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Weak},
 };
 use tokio::sync::{Semaphore, watch};
 use twilight_model::application::command::Command as DiscordCommand;
@@ -341,9 +342,17 @@ impl Invocation {
     }
 }
 
+struct ManagedGuild {
+    name: String,
+    icon: Option<String>,
+    state: Arc<Mutex<Guild>>,
+}
+
 struct Core {
     storage: Storage,
-    guilds: BTreeMap<u64, Mutex<Guild>>,
+    guilds: RwLock<BTreeMap<u64, ManagedGuild>>,
+    discover: bool,
+    packages: Mutex<BTreeMap<String, Weak<Package>>>,
     runtime: Runtime,
     host: HostPolicy,
     slots: Semaphore,
@@ -357,92 +366,162 @@ pub struct App(Arc<Core>);
 
 impl App {
     pub fn open(data: PathBuf, ids: &[u64], connected: bool, host: HostPolicy) -> Result<Self> {
+        ensure!(!ids.is_empty(), "管理対象の Guild が必要です");
+        let app = Self::new(data, host, false)?;
+        for &id in ids {
+            ensure!(
+                id != 0 && !app.manages(id),
+                "Guild ID が不正または重複しています"
+            );
+            app.insert_guild(id, "ローカル Guild".into(), None, connected)?;
+        }
+        Ok(app)
+    }
+
+    /// The Gateway supplies membership and guild profiles in live mode.
+    pub fn open_all(data: PathBuf, host: HostPolicy) -> Result<Self> {
+        Self::new(data, host, true)
+    }
+
+    fn new(data: PathBuf, host: HostPolicy, discover: bool) -> Result<Self> {
         ensure!(
             host.max_level <= policy::MAX_LEVEL,
             "権限上限は 0〜3 で指定してください"
         );
-        let runtime = Runtime::new()?;
-        let storage = Storage::open(data)?;
-        let mut guilds = BTreeMap::new();
-        let mut cache = BTreeMap::new();
-        ensure!(!ids.is_empty(), "管理対象の Guild が必要です");
-        for &guild in ids {
-            ensure!(
-                guild != 0 && !guilds.contains_key(&guild),
-                "Guild ID が不正または重複しています"
-            );
-            let mut plugins = BTreeMap::new();
-            let mut revoked = false;
-            if let Some(bytes) = storage.read(guild)? {
-                let records: BTreeMap<String, Saved> = serde_json::from_slice(&bytes)?;
-                for (id, saved) in records {
-                    if !cache.contains_key(&saved.digest) {
-                        let bytes = storage.load(&saved.digest)?;
-                        cache.insert(
-                            saved.digest.clone(),
-                            Arc::new(Package::load(&runtime, &bytes)?),
-                        );
-                    }
-                    let package = cache[&saved.digest].clone();
-                    ensure!(package.manifest.id == id, "保存された ID が一致しません");
-                    let mut plugin = Installed::new(package, saved)?;
-                    let all = plugin.values(&storage, guild)?;
-                    ensure!(
-                        plugin.saved.settings == plugin.package.schema.guest(&all),
-                        "保存済みの設定形式が不正です"
-                    );
-                    plugin.check_grants()?;
-                    if plugin.saved.enabled && plugin.availability(&host) != Availability::Available
-                    {
-                        plugin.saved.enabled = false;
-                        plugin.saved.pending.clear();
-                        revoked = true;
-                    }
-                    if plugin.saved.enabled {
-                        plugin.package.schema.validate(&all)?;
-                    }
-                    plugins.insert(id, plugin);
-                }
-            }
-            let mut state = Guild {
-                slots: Arc::new(Semaphore::new(8)),
-                desired: connected.then(|| watch::Sender::new(Arc::from([]))),
-                routes: Default::default(),
-                phase: Registration::Pending,
-                plugins,
-                revision: revision(),
-            };
-            state.validate()?;
-            revoked |= state.reconcile(None)?;
-            state.publish_commands();
-            if revoked {
-                state.commit(&storage, guild)?;
-            }
-            guilds.insert(guild, Mutex::new(state));
-        }
         Ok(Self(Arc::new(Core {
-            runtime,
+            runtime: Runtime::new()?,
             host,
             slots: Semaphore::new(16),
             external: Semaphore::new(6),
             responses: responses::Responses::new()?,
             voice: Default::default(),
-            storage,
-            guilds,
+            storage: Storage::open(data)?,
+            guilds: Default::default(),
+            packages: Default::default(),
+            discover,
         })))
     }
 
-    fn guild(&self, id: u64) -> Result<std::sync::MutexGuard<'_, Guild>> {
+    fn insert_guild(
+        &self,
+        guild: u64,
+        name: String,
+        icon: Option<String>,
+        connected: bool,
+    ) -> Result<()> {
+        let storage = &self.0.storage;
+        let mut cache = self.0.packages.lock();
+        let mut plugins = BTreeMap::new();
+        let mut revoked = false;
+        if let Some(bytes) = storage.read(guild)? {
+            let records: BTreeMap<String, Saved> = serde_json::from_slice(&bytes)?;
+            for (id, saved) in records {
+                let package = match cache.get(&saved.digest).and_then(Weak::upgrade) {
+                    Some(package) => package,
+                    None => {
+                        let bytes = storage.load(&saved.digest)?;
+                        let package = Arc::new(Package::load(&self.0.runtime, &bytes)?);
+                        cache.insert(saved.digest.clone(), Arc::downgrade(&package));
+                        package
+                    }
+                };
+                ensure!(package.manifest.id == id, "保存された ID が一致しません");
+                let mut plugin = Installed::new(package, saved)?;
+                let all = plugin.values(storage, guild)?;
+                ensure!(
+                    plugin.saved.settings == plugin.package.schema.guest(&all),
+                    "保存済みの設定形式が不正です"
+                );
+                plugin.check_grants()?;
+                if plugin.saved.enabled
+                    && plugin.availability(&self.0.host) != Availability::Available
+                {
+                    plugin.saved.enabled = false;
+                    plugin.saved.pending.clear();
+                    revoked = true;
+                }
+                if plugin.saved.enabled {
+                    plugin.package.schema.validate(&all)?;
+                }
+                plugins.insert(id, plugin);
+            }
+        }
+        let mut state = Guild {
+            slots: Arc::new(Semaphore::new(8)),
+            desired: connected.then(|| watch::Sender::new(Arc::from([]))),
+            routes: Default::default(),
+            phase: Registration::Pending,
+            plugins,
+            revision: revision(),
+        };
+        state.validate()?;
+        revoked |= state.reconcile(None)?;
+        state.publish_commands();
+        if revoked {
+            state.commit(storage, guild)?;
+        }
+        self.0.guilds.write().insert(
+            guild,
+            ManagedGuild {
+                name,
+                icon,
+                state: Arc::new(Mutex::new(state)),
+            },
+        );
+        Ok(())
+    }
+
+    // Membership changes are serialized by the Gateway event loop.
+    pub(crate) fn joined(&self, id: u64, name: String, icon: Option<String>) -> Result<bool> {
+        if let Some(entry) = self.0.guilds.write().get_mut(&id) {
+            entry.name = name;
+            entry.icon = icon;
+            return Ok(false);
+        }
+        if !self.0.discover {
+            return Ok(false);
+        }
+        self.insert_guild(id, name, icon, true)?;
+        Ok(true)
+    }
+
+    pub(crate) fn left(&self, id: u64) {
+        if self.0.discover {
+            // Dropping the last command sender stops the corresponding writer.
+            self.0.guilds.write().remove(&id);
+        }
+    }
+
+    pub(crate) fn discovers_guilds(&self) -> bool {
+        self.0.discover
+    }
+
+    pub(crate) fn manages(&self, id: u64) -> bool {
+        self.0.guilds.read().contains_key(&id)
+    }
+
+    fn guild(&self, id: u64) -> Result<ArcMutexGuard<RawMutex, Guild>> {
         Ok(self
             .0
             .guilds
+            .read()
             .get(&id)
             .context("管理対象外の Guild です")?
-            .lock()
-            .unwrap())
+            .state
+            .lock_arc())
     }
+
     pub fn guilds(&self) -> Vec<u64> {
-        self.0.guilds.keys().copied().collect()
+        self.0.guilds.read().keys().copied().collect()
+    }
+
+    pub(crate) fn profiles(&self) -> Vec<(u64, String, Option<String>)> {
+        self.0
+            .guilds
+            .read()
+            .iter()
+            .map(|(&id, g)| (id, g.name.clone(), g.icon.clone()))
+            .collect()
     }
 
     pub fn view(&self, id: u64) -> Result<GuildView> {
@@ -527,7 +606,9 @@ impl App {
             return Ok(());
         }
         for guild in self.guilds() {
-            let state = self.guild(guild)?;
+            let Ok(state) = self.guild(guild) else {
+                continue;
+            };
             let target = state.plugins.iter().find(|(_, p)| {
                 p.saved.enabled
                     && p.saved.source.as_ref() == Some(source)
@@ -698,7 +779,7 @@ impl App {
     }
 
     pub(crate) fn plugin_states(&self, guild: u64) -> Option<Vec<(String, bool)>> {
-        let state = self.0.guilds.get(&guild)?.lock().unwrap();
+        let state = self.guild(guild).ok()?;
         Some(
             state
                 .plugins
@@ -709,9 +790,8 @@ impl App {
     }
 
     pub(crate) fn command_updates(&self, id: u64) -> watch::Receiver<Arc<[DiscordCommand]>> {
-        self.0.guilds[&id]
-            .lock()
-            .unwrap()
+        self.guild(id)
+            .expect("managed guild")
             .desired
             .as_ref()
             .expect("Discord enabled")
@@ -724,7 +804,9 @@ impl App {
         desired: &Arc<[DiscordCommand]>,
         routes: Option<Routes>,
     ) {
-        let mut guild = self.0.guilds[&id].lock().unwrap();
+        let Ok(mut guild) = self.guild(id) else {
+            return;
+        };
         // A later edit supersedes even a successful HTTP response. The
         // receiver already holds the newest set, including an A -> B -> A edit.
         if !Arc::ptr_eq(&guild.desired.as_ref().unwrap().borrow(), desired) {
@@ -743,7 +825,7 @@ impl App {
         id: u64,
         command: twilight_model::application::interaction::application_command::CommandData,
     ) -> Option<DiscordRequest> {
-        let guild = self.0.guilds.get(&id)?.lock().unwrap();
+        let guild = self.guild(id).ok()?;
         let (name, args, focused) = crate::discord::resolve(&guild.routes, id, command)?;
         guild
             .plugins
@@ -771,9 +853,8 @@ impl App {
     }
 
     pub fn discord_commands(&self, guild: u64) -> Vec<(DiscordCommand, String)> {
-        self.0.guilds[&guild]
-            .lock()
-            .unwrap()
+        self.guild(guild)
+            .expect("managed guild")
             .active_commands()
             .map(|(cmd, revision)| (cmd.clone(), revision.to_owned()))
             .collect()

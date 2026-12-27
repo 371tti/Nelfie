@@ -141,62 +141,69 @@ async fn reconcile(
     Ok(routes)
 }
 
-pub(super) async fn worker(
+pub(super) fn worker(
     app: App,
     http: Arc<Client>,
     id: Id<ApplicationMarker>,
     guild: Option<u64>,
     test: bool,
     mut shutdown: watch::Receiver<()>,
-) -> Result<()> {
-    let globals;
-    let mut updates = match guild {
-        Some(id) => app.command_updates(id),
+) -> impl Future<Output = Result<()>> {
+    // Subscribe before spawning so a quick leave/rejoin cannot attach two writers
+    // to the new installation of the same guild.
+    let (globals, mut updates) = match guild {
+        Some(id) => (None, app.command_updates(id)),
         None => {
-            globals = watch::Sender::new(super::global::definitions());
-            globals.subscribe()
+            let (tx, rx) = watch::channel(super::global::definitions());
+            (Some(tx), rx)
         }
     };
-    let mut retry = 1;
-    loop {
-        let target = updates.borrow_and_update().clone();
-        let result = reconcile(&http, id, guild, &target).await;
-        let delay = match result {
-            Ok(routes) => {
-                if let Some(guild) = guild {
-                    app.finish_sync(guild, &target, Some(routes));
+    async move {
+        let _globals = globals;
+        let mut retry = 1;
+        loop {
+            if updates.has_changed().is_err() {
+                return Ok(());
+            }
+            let target = updates.borrow_and_update().clone();
+            let result = reconcile(&http, id, guild, &target).await;
+            let delay = match result {
+                Ok(routes) => {
+                    if let Some(guild) = guild {
+                        app.finish_sync(guild, &target, Some(routes));
+                    }
+                    retry = 1;
+                    300
                 }
-                retry = 1;
-                300
-            }
-            Err(error) => {
-                let scope =
-                    guild.map_or_else(|| "グローバル".to_string(), |id| format!("Guild {id}"));
-                eprintln!(
-                    "{scope} のコマンド同期に失敗しました。{retry} 秒後に再試行します。{error}"
-                );
-                if let Some(guild) = guild {
-                    app.finish_sync(guild, &target, None);
+                Err(error) => {
+                    let scope =
+                        guild.map_or_else(|| "グローバル".to_string(), |id| format!("Guild {id}"));
+                    eprintln!(
+                        "{scope} のコマンド同期に失敗しました。{retry} 秒後に再試行します。{error}"
+                    );
+                    if let Some(guild) = guild {
+                        app.finish_sync(guild, &target, None);
+                    }
+                    let delay = retry;
+                    retry = (retry * 2).min(30);
+                    delay
                 }
-                let delay = retry;
-                retry = (retry * 2).min(30);
-                delay
+            };
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => break,
+                changed = updates.changed() => {
+                    if changed.is_err() { return Ok(()) }
+                    retry = 1;
+                }
+                _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
             }
-        };
-        tokio::select! {
-            biased;
-            _ = shutdown.changed() => break,
-            changed = updates.changed() => {
-                changed?;
-                retry = 1;
-            }
-            _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
         }
+        if test {
+            reconcile(&http, id, guild, &[]).await?;
+        }
+        Ok(())
     }
-    if test {
-        reconcile(&http, id, guild, &[]).await?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

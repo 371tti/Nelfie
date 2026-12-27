@@ -2588,6 +2588,7 @@ dependencies = [
  "futures-util",
  "hex",
  "jsonschema",
+ "parking_lot 0.12.5",
  "pollster",
  "rand 0.9.5",
  "regex",

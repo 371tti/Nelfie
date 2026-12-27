@@ -14,12 +14,20 @@ enum DiscordMode {
 }
 
 #[derive(Deserialize)]
+enum Guilds {
+    #[serde(rename = "all")]
+    All,
+    #[serde(untagged)]
+    Selected(Vec<u64>),
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
     addr: SocketAddr,
     web_dir: PathBuf,
     data: PathBuf,
-    guilds: Vec<u64>,
+    guilds: Guilds,
     admin_ids: Vec<u64>,
     registry: Option<String>,
     allow_local: bool,
@@ -82,7 +90,7 @@ async fn main() -> Result<()> {
     let addr = args.addr.unwrap_or(settings.addr);
     let web_dir = args.web_dir.unwrap_or(settings.web_dir);
     let data = args.data.unwrap_or(settings.data);
-    let guild = args.guild.unwrap_or(settings.guilds);
+    let guilds = args.guild.map(Guilds::Selected).unwrap_or(settings.guilds);
     let allow_local = args.allow_local || settings.allow_local;
     let max_permission_level = args
         .max_permission_level
@@ -139,15 +147,20 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let app = App::open(
-        data,
-        &guild,
-        connected,
-        nelfie::policy::HostPolicy {
-            official,
-            max_level: max_permission_level,
-        },
-    )?;
+    let host = nelfie::policy::HostPolicy {
+        official,
+        max_level: max_permission_level,
+    };
+    let app = match guilds {
+        Guilds::All => {
+            ensure!(
+                matches!(discord, DiscordMode::Live),
+                "全 Guild の自動管理には discord = \"live\" が必要です"
+            );
+            App::open_all(data, host)?
+        }
+        Guilds::Selected(ids) => App::open(data, &ids, connected, host)?,
+    };
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let addr = listener.local_addr()?;
     let connection = token.map(|token| {
@@ -156,7 +169,7 @@ async fn main() -> Result<()> {
     });
     let auth = Auth::new(
         addr,
-        guild,
+        app.clone(),
         allow_local,
         settings.admin_ids,
         connection.as_ref().map(|(_, client)| client.as_ref()),
