@@ -1,20 +1,13 @@
-use nelfie_kotoba::Reading;
+use nelfie_kotoba::{Reading, kanji};
 use nelfie_sdk::Embed;
 
-fn lines(read: &Reading) -> Option<Vec<(&str, &str)>> {
-    match read.count {
-        17 => read.lines(&[5, 7, 5]),
-        31 => read.lines(&[5, 7, 5, 7, 7]),
-        _ => None,
-    }
-}
+const GREEN: u32 = 0x439784;
 
-fn poem(read: &Reading) -> Option<Embed> {
-    let lines = lines(read)?;
+fn poem(lines: &[(&str, &str)]) -> Embed {
     let (title, color) = if lines.len() == 3 {
-        ("ふと一句　・　五 七 五", 0x439784)
+        ("川柳発見　・　五 七 五", GREEN)
     } else {
-        ("ふと一首　・　五 七 五 七 七", 0x9869ae)
+        ("短歌発見　・　五 七 五 七 七", 0x9869ae)
     };
     let verse = lines
         .iter()
@@ -23,16 +16,81 @@ fn poem(read: &Reading) -> Option<Embed> {
         .collect::<Vec<_>>()
         .join("\n");
     let kana = lines.iter().map(|(_, k)| *k).collect::<Vec<_>>().join("　");
-    Some(
-        Embed::new(title)
-            .description(verse)
-            .field("よみ", kana, false)
-            .color(color),
-    )
+    Embed::new(title)
+        .description(verse)
+        .field("よみ", kana, false)
+        .color(color)
+}
+
+// Avoid sliding a 17-mora window into arbitrary prose. Prefer an explicit
+// boundary or a natural start followed by a quotation or sentence ending.
+fn candidate(read: &Reading, start: usize, end: usize) -> bool {
+    let Some((before, _)) = read.slice(0, start) else {
+        return false;
+    };
+    let Some((after, _)) = read.slice(end, read.count()) else {
+        return false;
+    };
+    let begins = read.boundary(start)
+        || before.ends_with(['は', 'が', 'に', 'で', 'ば', 'と', 'も', 'を'])
+        || (read.surface[before.len()..].starts_with(kanji) && !before.ends_with(kanji));
+    begins
+        && (read.boundary(end)
+            || after.starts_with(['と', 'が', 'を'])
+            || [
+                "って",
+                "です",
+                "だよ",
+                "でした",
+                "のを",
+                "かな",
+                "だね",
+                "みたい",
+            ]
+            .iter()
+            .any(|s| after.starts_with(s)))
+}
+
+fn find(text: &str, tanka: bool, automatic: bool) -> Option<(String, Embed)> {
+    'phrase: for read in Reading::phrases(text) {
+        if read.count() < 17 {
+            continue;
+        }
+        for start in 0..=read.count() - 17 {
+            let long = start + 31;
+            let short = start + 17;
+            let (end, lines) = if long <= read.count()
+                && candidate(&read, start, long)
+                && let Some(lines) = read.lines(start, &[5, 7, 5, 7, 7])
+            {
+                if !tanka {
+                    continue 'phrase;
+                }
+                (long, lines)
+            } else if candidate(&read, start, short)
+                && let Some(lines) = read.lines(start, &[5, 7, 5])
+            {
+                (short, lines)
+            } else {
+                continue;
+            };
+            let (surface, kana) = read.slice(start, end)?;
+            if surface.len() > 96 * 3 || (automatic && nelfie_kotoba::repeating(kana)) {
+                continue;
+            }
+            let verse = lines
+                .iter()
+                .map(|(line, _)| *line)
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Some((verse, poem(&lines)));
+        }
+    }
+    None
 }
 
 fn feedback(read: &Reading) -> Embed {
-    let n = read.count;
+    let n = read.count();
     let goal: usize = if n <= 24 { 17 } else { 31 };
     let form = if goal == 17 {
         "五・七・五"
@@ -77,21 +135,7 @@ fn feedback(read: &Reading) -> Embed {
 #[nelfie_sdk::plugin]
 mod commands {
     use nelfie_kotoba::{self as words, Reading};
-    use nelfie_sdk::{CommandResponse as Reply, Context, Embed, SavedReply};
-    use std::collections::VecDeque;
-
-    // Even at 96 Japanese characters per input the last 100 entries fit in 32 KiB.
-    const LIMIT: usize = 100;
-    const PAGE: usize = 5;
-
-    fn history(ctx: &Context) -> Result<VecDeque<(u64, String)>, String> {
-        ctx.channel
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map(Option::unwrap_or_default)
-            .map_err(|e| format!("句の記録を読み込めませんでした。{e}"))
-    }
+    use nelfie_sdk::{CommandResponse as Reply, Context, Embed};
 
     /// 漢字交じりの文を読み、川柳・短歌の音数と句切れを調べます。
     #[command(path = "senryu check")]
@@ -99,14 +143,18 @@ mod commands {
         #[arg(
             "調べたい文。句の間に空白を入れても構いません",
             min_length = 1,
-            max_length = 96
+            max_length = 4000
         )]
         text: String,
     ) -> Embed {
-        let Some(read) = Reading::parse(&text) else {
-            return words::unreadable();
-        };
-        super::poem(&read).unwrap_or_else(|| super::feedback(&read))
+        if let Some((_, card)) = super::find(&text, true, false) {
+            return card;
+        }
+        if text.chars().nth(96).is_some() {
+            return Embed::new("句が見つかりませんでした")
+                .description("音数を確認するには、調べたい部分を96文字以内で入力してください。");
+        }
+        Reading::parse(&text).map_or_else(words::unreadable, |read| super::feedback(&read))
     }
 
     /// このチャンネルで偶然の五・七・五を見つけます（管理者用）。
@@ -126,30 +174,10 @@ mod commands {
                 ),
             );
         };
-        let Some(read) = Reading::parse(text) else {
-            return Ok(Reply::Ignore);
-        };
-        if (read.count == 31 && ctx.setting("detect_tanka")? != "true")
-            || words::repeating(&read.kana)
-        {
-            return Ok(Reply::Ignore);
+        match super::find(text, ctx.setting("detect_tanka")? == "true", true) {
+            Some((verse, card)) => words::record(ctx, verse, card),
+            None => Ok(Reply::Ignore),
         }
-        let Some(lines) = super::lines(&read) else {
-            return Ok(Reply::Ignore);
-        };
-        let form = if lines.len() == 3 { "川柳" } else { "短歌" };
-        let verse = lines
-            .iter()
-            .map(|(text, _)| *text)
-            .collect::<Vec<_>>()
-            .join("\n");
-        let message = format!("{form}を検知！\n「{verse}」");
-        let author = ctx.actor_id()?.ok_or("発言者を確認できませんでした。")?;
-        let mut entries = history(ctx)?;
-        entries.push_front((author.0, verse));
-        entries.truncate(LIMIT);
-        let data = serde_json::to_string(&entries).map_err(|e| e.to_string())?;
-        Ok(Reply::SaveChannel((data, SavedReply::Text(message))))
     }
 
     /// このチャンネルで見つけた句と発言者を新しい順に表示します。
@@ -158,29 +186,7 @@ mod commands {
         ctx: &Context,
         #[arg("ページ番号（1から）", min = 1, max = 20)] page: Option<i64>,
     ) -> Result<Embed, String> {
-        let entries = history(ctx)?;
-        if entries.is_empty() {
-            return Ok(Embed::new("このチャンネルの句集")
-                .description("まだ句がありません。自動検知で見つけた句がここに並びます。"));
-        }
-        let page = page.unwrap_or(1) as usize;
-        let pages = entries.len().div_ceil(PAGE);
-        if page > pages {
-            return Ok(Embed::new("ページ番号を確認してください")
-                .description(format!("1〜{pages} の範囲で指定してください。")));
-        }
-        let verses = entries
-            .iter()
-            .skip((page - 1) * PAGE)
-            .take(PAGE)
-            .map(|(id, verse)| format!("<@{id}>\n「{verse}」"))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        Ok(
-            Embed::new(format!("このチャンネルの句集　・　{page} / {pages}"))
-                .color(0x439784)
-                .description(verses),
-        )
+        words::list(ctx, page, "句", super::GREEN)
     }
 
     /// このチャンネルの川柳・短歌の自動検知を停止します（管理者用）。

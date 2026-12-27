@@ -67,6 +67,7 @@ words.update(overrides)
 offsets = bytearray()
 data = bytearray()
 for word, reading in sorted(words.items()):
+    assert re.search("[一-鿿々]", word[:9]), word  # See word() in src/lib.rs
     key = word.encode()
     offsets += struct.pack("<I", len(data) | (len(key) << 24))
     data += key

@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "kaibun"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nelfie-kotoba",
  "nelfie-sdk",
@@ -2660,6 +2660,7 @@ name = "nelfie-kotoba"
 version = "0.1.0"
 dependencies = [
  "nelfie-sdk",
+ "serde_json",
 ]
 
 [[package]]
@@ -4058,11 +4059,10 @@ dependencies = [
 
 [[package]]
 name = "senryu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nelfie-kotoba",
  "nelfie-sdk",
- "serde_json",
 ]
 
 [[package]]

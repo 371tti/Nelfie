@@ -514,6 +514,8 @@ impl wasi::random::random::Host for Host {
 #[derive(Clone)]
 pub struct Runtime(Engine);
 
+const BASE_FUEL: u64 = 10_000_000;
+
 impl Runtime {
     pub fn new() -> Result<Self> {
         let mut config = Config::new();
@@ -524,7 +526,7 @@ impl Runtime {
         Ok(Self(Engine::new(&config)?))
     }
 
-    async fn instance(&self, component: &Component) -> Result<(Store<Host>, Plugin)> {
+    async fn instance(&self, component: &Component, fuel: u64) -> Result<(Store<Host>, Plugin)> {
         let limits = StoreLimitsBuilder::new()
             .memory_size(32 << 20)
             .table_elements(16384)
@@ -553,7 +555,7 @@ impl Runtime {
             },
         );
         store.limiter(|s| &mut s.limits);
-        store.set_fuel(10_000_000)?;
+        store.set_fuel(fuel)?;
         store.fuel_async_yield_interval(Some(100_000))?;
         let mut linker = Linker::new(&self.0);
         Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |host| host)?;
@@ -565,7 +567,7 @@ impl Runtime {
         let component = Component::new(&self.0, bytes)?;
         // Package inspection is synchronous. Instantiation and manifest have no I/O access.
         let json = pollster::block_on(async {
-            let (mut store, guest) = self.instance(&component).await?;
+            let (mut store, guest) = self.instance(&component, BASE_FUEL).await?;
             Ok::<_, anyhow::Error>(guest.call_manifest(&mut store).await?)
         })?;
         ensure!(json.len() <= 65536, "マニフェストが大きすぎます");
@@ -582,7 +584,7 @@ impl Runtime {
         settings: BTreeMap<String, String>,
         access: Access,
     ) -> Result<Data> {
-        let (mut store, guest) = self.instance(&package.component).await?;
+        let (mut store, guest) = self.instance(&package.component, BASE_FUEL).await?;
         store.data_mut().allowed = op.uses.clone();
         store.data_mut().access = Some(access);
         let output = guest
@@ -650,7 +652,20 @@ impl Runtime {
             can_manage: input.can_manage,
             mentions_enabled: input.mentions_enabled,
         };
-        let (mut store, guest) = self.instance(component).await?;
+        // Scale parsing work with user input only, never plugin storage, settings or API data.
+        let fuel = if focused.is_some() {
+            BASE_FUEL
+        } else {
+            let chars = request
+                .message
+                .iter()
+                .chain(request.arguments.iter().map(|(_, v)| v))
+                .flat_map(|s| s.chars())
+                .take(4000)
+                .count();
+            BASE_FUEL.max(25_000 * chars as u64)
+        };
+        let (mut store, guest) = self.instance(component, fuel).await?;
         let host = store.data_mut();
         host.actor = input.actor;
         host.watching = input.watching;

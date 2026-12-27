@@ -1,5 +1,6 @@
 //! Shared, offline Japanese reading for the wordplay plugins.
 use nelfie_sdk::{CommandResponse as Reply, Context, Embed, dispatch::Response};
+use std::collections::VecDeque;
 
 // The upstream notices travel with each Wasm package, including standalone ZIPs.
 #[used]
@@ -67,82 +68,174 @@ fn hiragana(c: char) -> char {
     }
 }
 
-#[derive(Debug, Default)]
+// Discord markup must never become visible through a reply or a saved record.
+fn skip_markup(text: &str) -> Option<&str> {
+    for (start, end) in [
+        ("||", "||"),
+        ("```", "```"),
+        ("``", "``"),
+        ("`", "`"),
+        ("<", ">"),
+    ] {
+        if let Some(rest) = text.strip_prefix(start) {
+            return Some(rest.split_once(end).map_or("", |(_, tail)| tail));
+        }
+    }
+    if text.starts_with("http://") || text.starts_with("https://") {
+        return Some(text.trim_start_matches(|c: char| !c.is_whitespace()));
+    }
+    None
+}
+
+pub fn kanji(c: char) -> bool {
+    matches!(c, '一'..='鿿' | '々')
+}
+
+fn word(tail: &str, first: char) -> Option<(&str, String)> {
+    if !matches!(first,'ぁ'..='ゖ'|'ァ'..='ヶ'|'ー') && !kanji(first) {
+        return None;
+    }
+    // The generator checks that no entry starts with more than eight kana.
+    if tail.chars().take(9).any(kanji)
+        && let Some(pair) = lookup(tail)
+    {
+        return Some(pair);
+    }
+    if kanji(first) || small(hiragana(first)) || first == 'ー' {
+        return None;
+    }
+    let mut len = first.len_utf8();
+    for c in tail[len..].chars() {
+        // Don't cut katakana words, or separate small kana from the preceding beat.
+        if !(small(hiragana(c))
+            || c == 'ー'
+            || (matches!(first, 'ァ'..='ヶ') && matches!(c, 'ァ'..='ヶ')))
+        {
+            break;
+        }
+        len += c.len_utf8();
+    }
+    let word = &tail[..len];
+    Some((word, word.chars().map(hiragana).collect()))
+}
+
+#[derive(Debug)]
 pub struct Reading {
     pub surface: String,
     pub kana: String,
-    pub count: usize,
-    // Byte offsets of possible cuts in the original spelling and its reading.
-    ends: Vec<(usize, usize, usize)>,
+    // Indexed by mora, with no cut inside a dictionary entry or katakana word.
+    cuts: Vec<Option<(usize, usize)>>,
     pub breaks: Vec<usize>,
 }
 
 impl Reading {
-    pub fn parse(text: &str) -> Option<Self> {
-        if text.len() > 96 * 3 || text.chars().count() > 96 {
-            return None;
-        }
-        let mut result = Self::default();
-        for piece in text.split(separator).filter(|s| !s.is_empty()) {
-            if result.count != 0 {
-                result.breaks.push(result.count);
-            }
-            let mut tail = piece;
-            while let Some(first) = tail.chars().next() {
-                let (word, kana) = if let Some(pair) = lookup(tail) {
-                    pair
-                } else if matches!(first,'ぁ'..='ゖ'|'ァ'..='ヶ'|'ー') {
-                    let mut len = first.len_utf8();
-                    for c in tail[len..].chars() {
-                        // Keep a katakana word together. A small kana is part of its preceding beat.
-                        if !(small(hiragana(c))
-                            || c == 'ー'
-                            || (matches!(first, 'ァ'..='ヶ') && matches!(c, 'ァ'..='ヶ')))
-                        {
-                            break;
-                        }
-                        len += c.len_utf8();
-                    }
-                    let word = &tail[..len];
-                    (word, word.chars().map(hiragana).collect())
-                } else {
-                    return None;
-                };
-                if kana.starts_with(small) || kana.starts_with('ー') {
-                    return None;
-                }
-                result.count += kana.chars().filter(|c| !small(*c)).count();
-                result.surface.push_str(word);
-                result.kana.push_str(&kana);
-                result
-                    .ends
-                    .push((result.count, result.surface.len(), result.kana.len()));
-                tail = &tail[word.len()..];
-            }
-        }
-        (result.count > 0).then_some(result)
+    pub fn count(&self) -> usize {
+        self.cuts.len() - 1
     }
 
-    pub fn lines(&self, sizes: &[usize]) -> Option<Vec<(&str, &str)>> {
-        let (mut n, mut i, mut j) = (0, 0, 0);
-        let mut lines = Vec::new();
-        for (i_line, size) in sizes.iter().enumerate() {
-            // Honour explicit line divisions rather than shifting a beat
-            // from an overlong line into a neighbouring short one.
-            if self.breaks.len() + 1 == sizes.len() && i_line != 0 && self.breaks[i_line - 1] != n {
-                return None;
+    fn take(tail: &mut &str, whole: bool) -> Self {
+        let mut result = Self {
+            surface: String::new(),
+            kana: String::new(),
+            cuts: vec![Some((0, 0))],
+            breaks: Vec::new(),
+        };
+        let mut separated = false;
+        while let Some(c) = tail.chars().next() {
+            if c.is_whitespace() || "、，・,".contains(c) || (whole && separator(c)) {
+                separated = true;
+                *tail = &tail[c.len_utf8()..];
+                continue;
             }
-            n += size;
-            let &(_, a, b) = self.ends.iter().find(|e| e.0 == n)?;
-            let line = &self.kana[j..b];
-            if line.starts_with(['っ', 'ん', 'を']) || line.ends_with('っ') {
-                return None;
+            let Some((word, kana)) = word(tail, c) else {
+                break;
+            };
+            if separated && result.count() != 0 {
+                result.breaks.push(result.count());
             }
-            lines.push((&self.surface[i..a], line));
-            i = a;
-            j = b;
+            separated = false;
+            let count = result.count() + kana.chars().filter(|c| !small(*c)).count();
+            result.surface.push_str(word);
+            result.kana.push_str(&kana);
+            result.cuts.resize(count, None);
+            result
+                .cuts
+                .push(Some((result.surface.len(), result.kana.len())));
+            *tail = &tail[word.len()..];
         }
-        (n == self.count).then_some(lines)
+        result
+    }
+
+    pub fn parse(mut text: &str) -> Option<Self> {
+        if text.chars().nth(96).is_some() {
+            return None;
+        }
+        let read = Self::take(&mut text, true);
+        (text.is_empty() && read.count() > 0).then_some(read)
+    }
+
+    // Read a message once. Never join two phrases across hidden or unreadable text.
+    pub fn phrases(mut text: &str) -> impl Iterator<Item = Self> + '_ {
+        std::iter::from_fn(move || {
+            loop {
+                text = text.trim_start_matches(separator);
+                let c = text.chars().next()?;
+                if let Some(rest) = skip_markup(text) {
+                    text = rest;
+                    continue;
+                }
+                let read = Self::take(&mut text, false);
+                if read.count() > 0 {
+                    return Some(read);
+                }
+                text = &text[c.len_utf8()..];
+            }
+        })
+    }
+
+    pub fn slice(&self, from: usize, to: usize) -> Option<(&str, &str)> {
+        let (a, b) = self.cuts.get(from).copied().flatten()?;
+        let (c, d) = self.cuts.get(to).copied().flatten()?;
+        Some((&self.surface[a..c], &self.kana[b..d]))
+    }
+
+    pub fn parts(&self) -> impl Iterator<Item = (&str, &str)> {
+        let mut start = 0;
+        self.breaks
+            .iter()
+            .copied()
+            .chain([self.count()])
+            .map(move |end| {
+                let part = self
+                    .slice(start, end)
+                    .expect("separators are word boundaries");
+                start = end;
+                part
+            })
+    }
+
+    pub fn boundary(&self, n: usize) -> bool {
+        n == 0 || n == self.count() || self.breaks.binary_search(&n).is_ok()
+    }
+
+    pub fn lines(&self, from: usize, sizes: &[usize]) -> Option<Vec<(&str, &str)>> {
+        let end = from + sizes.iter().sum::<usize>();
+        let breaks = &self.breaks[self.breaks.partition_point(|&b| b <= from)..];
+        let explicit = breaks.partition_point(|&b| b < end) == sizes.len() - 1;
+        let mut n = from;
+        let mut lines = Vec::with_capacity(sizes.len());
+        for (i, &size) in sizes.iter().enumerate() {
+            if explicit && i > 0 && breaks[i - 1] != n {
+                return None;
+            }
+            let (surface, kana) = self.slice(n, n + size)?;
+            if kana.starts_with(['っ', 'ん', 'を']) || kana.ends_with('っ') {
+                return None;
+            }
+            lines.push((surface, kana));
+            n += size;
+        }
+        Some(lines)
     }
 }
 
@@ -150,6 +243,53 @@ impl Reading {
 pub fn repeating(kana: &str) -> bool {
     let chars: Vec<_> = kana.chars().collect();
     (1..=chars.len() / 3).any(|n| chars[n..] == chars[..chars.len() - n])
+}
+
+// Up to 96 Japanese characters per record, 100 records fit within 32 KiB.
+const LIMIT: usize = 100;
+const PAGE: usize = 5;
+
+fn history(ctx: &Context) -> Result<VecDeque<(u64, String)>, String> {
+    ctx.channel
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(|e| format!("記録を読み込めませんでした。{e}"))
+}
+
+pub fn record(ctx: &Context, text: String, card: Embed) -> Result<Reply, String> {
+    let author = ctx.actor_id()?.ok_or("発言者を確認できませんでした。")?;
+    let mut entries = history(ctx)?;
+    entries.push_front((author.0, text));
+    entries.truncate(LIMIT);
+    card.save_channel(serde_json::to_string(&entries).map_err(|e| e.to_string())?)
+}
+
+pub fn list(ctx: &Context, page: Option<i64>, item: &str, color: u32) -> Result<Embed, String> {
+    let entries = history(ctx)?;
+    let title = format!("このチャンネルの{item}集");
+    if entries.is_empty() {
+        return Ok(Embed::new(title).description(format!(
+            "まだ{item}がありません。自動検知で見つけた{item}がここに並びます。"
+        )));
+    }
+    let page = page.unwrap_or(1) as usize;
+    let pages = entries.len().div_ceil(PAGE);
+    if page > pages {
+        return Ok(Embed::new("ページ番号を確認してください")
+            .description(format!("1〜{pages} の範囲で指定してください。")));
+    }
+    let collection = entries
+        .iter()
+        .skip((page - 1) * PAGE)
+        .take(PAGE)
+        .map(|(id, text)| format!("<@{id}>\n「{text}」"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Ok(Embed::new(format!("{title}　・　{page} / {pages}"))
+        .color(color)
+        .description(collection))
 }
 
 pub fn unreadable() -> Embed {
@@ -202,9 +342,9 @@ mod tests {
             ("キャッチ", "きゃっち", 3),
         ] {
             let read = Reading::parse(s).unwrap();
-            assert_eq!((&*read.kana, read.count), (k, n), "{s}");
+            assert_eq!((&*read.kana, read.count()), (k, n), "{s}");
         }
-        assert!(Reading::parse("学校").unwrap().lines(&[2, 2]).is_none());
+        assert!(Reading::parse("学校").unwrap().lines(0, &[2, 2]).is_none());
         for s in [
             "",
             "　？！",

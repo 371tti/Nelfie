@@ -186,7 +186,10 @@ mod tests {
         for s in [
             "おはよう",
             "あああああああああああああああああ",
-            "トマト",
+            "トマコ",
+            "これは ||しんぶんし||",
+            "ほら `寝る前に動画をひとつもう朝だ`",
+            "https://example.org/新聞紙",
             "||竹やぶ焼けた||",
             "寝る前に、動画をひとつ、もう朝",
         ] {
@@ -197,10 +200,14 @@ mod tests {
                 .await?
                 .is_empty()
         );
-        let verse = "寝る前に動画をひとつもう朝だ";
+        // Exceeds the old 96 character and 10M fuel limits. Only the embedded verse is public.
+        let verse = "そういえば寝る前に動画をひとつもう朝だって言ってた";
+        let long = format!("{}！{verse}", "猫".repeat(3974));
         assert_eq!(
-            detect(&app, verse).await?,
-            ["川柳を検知！\n「寝る前に\n動画をひとつ\nもう朝だ」"]
+            detect(&app, &long).await?,
+            [
+                "川柳発見　・　五 七 五\n**寝る前に**\n　**動画をひとつ**\n　　**もう朝だ**\nよみ　ねるまえに　どうがをひとつ　もうあさだ"
+            ]
         );
         // Simultaneous posts during a quiet period must both be recorded.
         let next = || {
@@ -215,11 +222,30 @@ mod tests {
             app.watch_reply(next(), 11, "古池や蛙飛びこむ水の音".into())
         );
         assert!(a?.is_none() && b?.is_none());
-        let cards = detect(&app, "竹やぶ焼けた！").await?;
+        let cards = detect(&app, "しんぶんし").await?;
         assert_eq!(cards.len(), 1);
-        assert!(cards[0].contains("たけや **ぶ** やけた"));
+        assert!(cards[0].contains("しん **ぶ** んし"));
+        assert!(
+            detect(&app, "ちなみに「竹やぶ焼けた」だよ")
+                .await?
+                .is_empty()
+        );
+        assert!(detect(&app, "🍅トマト🍅").await?.is_empty());
         drop(app);
         let app = open(dir.path())?;
+        let Reply::Embed { embed, .. } = run(&app, "kaibun list", false).await? else {
+            panic!("expected saved palindromes")
+        };
+        assert_eq!(
+            crate::embed_text(&embed),
+            "このチャンネルの回文集　・　1 / 1\n<@9>\n「トマト」\n\n<@9>\n「竹やぶ焼けた」\n\n<@9>\n「しんぶんし」"
+        );
+        let Reply::Embed { embed, .. } =
+            run_in(&app, 5, "kaibun list", false, Values::new()).await?
+        else {
+            panic!("expected empty collection")
+        };
+        assert!(crate::embed_text(&embed).contains("まだ回文がありません"));
         let Reply::Embed { embed, .. } = run(&app, "senryu list", false).await? else {
             panic!("expected saved verses")
         };
@@ -246,6 +272,14 @@ mod tests {
         run(&app, "senryu disable", true).await?;
         assert!(app.watch_reply(pending, 9, verse.into()).await.is_err());
         assert!(detect(&app, verse).await?.is_empty());
+        app.change(
+            7,
+            &app.view(7)?.revision,
+            "kaibun",
+            Change::Settings([("min_letters".into(), "7".into())].into()),
+        )?;
+        assert!(detect(&app, "しんぶんし").await?.is_empty());
+        assert_eq!(detect(&app, "竹やぶ焼けた！").await?.len(), 1);
         app.change(7, &app.view(7)?.revision, "kaibun", Change::Disable)?;
         app.change(7, &app.view(7)?.revision, "kaibun", Change::Enable)?;
         assert!(app.watchers(7, 4)?.is_empty());
@@ -260,7 +294,9 @@ mod tests {
         )?;
         assert_eq!(
             detect(&app, tanka).await?,
-            ["短歌を検知！\n「会議中\n猫が画面に\n入ってく\nみんなの顔が\n笑顔に変わる」"]
+            [
+                "短歌発見　・　五 七 五 七 七\n**会議中**\n　**猫が画面に**\n　　**入ってく**\n　　　**みんなの顔が**\n　　　　**笑顔に変わる**\nよみ　かいぎちゅう　ねこががめんに　はいってく　みんなのかおが　えがおにかわる"
+            ]
         );
         Ok(())
     }

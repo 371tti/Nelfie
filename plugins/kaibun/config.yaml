@@ -2,4 +2,4 @@
 # @min 3
 # @max 40
 # @required
-min_letters: 7
+min_letters: 3
