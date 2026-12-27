@@ -18,6 +18,15 @@ interface interactions {
     // The command text supplies the description, which may be empty for an embed.
     set-embed: func(title: string, color: u32, fields: list<embed-field>) -> result<_, string>;
 
+    // Display metadata separately from the saved answer.
+    variant presentation {
+        subtext(string),
+        notice(string),
+    }
+    present: func(style: presentation) -> result<_, string>;
+    // Opt in for this voice session only. Requires discord.voice.announcements.
+    enable-announcements: func() -> result<_, string>;
+
     // Staged on the current response. No message is sent from the guest.
     add-button: func(item: button) -> result<_, string>;
     state: func() -> string;

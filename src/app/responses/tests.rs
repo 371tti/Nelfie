@@ -150,9 +150,21 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
     run(&app, 1, 10, "chat model set", &[("model", "second")]).await?;
     run(&app, 1, 10, "chat prompt", &[("text", "custom")]).await?;
     run(&app, 2, 10, "chat prompt", &[("text", "forbidden")]).await?;
-    assert_eq!(
-        run(&app, 2, 10, "chat ask", &[("message", "個人")]).await?,
-        "応答 個人"
+    let turn = crate::app::Turn::default();
+    let display = turn.display.clone();
+    let revision = app.discord_commands(42).remove(0).1;
+    let answer = app
+        .run_turn(
+            42,
+            command(2, 10, &revision),
+            "chat ask",
+            [("message".into(), "個人".into())].into(),
+            Some(turn),
+        )
+        .await?;
+    assert!(matches!(answer,Reply::Text(t) if t=="応答 個人"));
+    assert!(
+        matches!(display.get(),Some(crate::runtime::Presentation::Subtext(text)) if text.starts_with("モデル second  ·  応答 "))
     );
     let req = requests.try_recv()?;
     assert_eq!(req["instructions"], "custom");
@@ -204,10 +216,18 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
     run(&app, 1, 10, "chat clear", &[]).await?;
     release.notify_one();
     assert!(task.await?.is_err());
+    let revision = app.discord_commands(42).remove(0).1;
+    let Reply::Embed { embed, .. } = app
+        .run(42, command(1, 10, &revision), "chat status", Values::new())
+        .await?
+    else {
+        panic!()
+    };
     assert!(
-        run(&app, 1, 10, "chat status", &[])
-            .await?
-            .contains("0 往復")
+        embed
+            .fields
+            .iter()
+            .any(|f| f.name == "共有履歴" && f.value == "0 往復")
     );
     // A second request in this channel must wait for the preceding exchange.
     // A private conversation in the same channel must still make progress.
@@ -832,6 +852,7 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
         progress: Some(tx),
         .."chain".into()
     };
+    let display = turn.display.clone();
     let Some(Reply::Attachments(files)) = app.mention(42, 10, 1, turn, pending()).await? else {
         panic!()
     };
@@ -840,6 +861,10 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
     assert!(progress.try_recv()?.contains("画像を確認"));
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].caption.as_deref(), Some("修正した図です"));
+    let Some(crate::runtime::Presentation::Subtext(footer)) = display.get() else {
+        panic!()
+    };
+    assert!(footer.starts_with("モデル gpt-6-luna  ·  応答 ") && footer.ends_with(" ms"));
     assert!(files[0].bytes.starts_with(b"\x89PNG"));
     assert!(!String::from_utf8(app.0.storage.read(42)?.unwrap())?.contains("iVBOR"));
     let (provider, input) = calls.try_recv()?;

@@ -322,6 +322,7 @@ const operations = new Map([
   ['api.optional', {label: 'API 連携', title: '任意 API の利用', description: '管理者が選んだ任意 API の一覧を取得し、1 回の実行で最大 8 回呼び出す'}],
   ['discord.typing', {title: '入力中の表示', description: 'メンションへの返信を準備している間、元のチャンネルに入力中と表示する'}],
   ['discord.voice', {label: 'VC 接続', title: 'ボイスチャンネルへの参加', description: '実行者がいる VC に参加し、音声を再生・停止する'}],
+  ['discord.voice.announcements', {label: 'VC 通知', title: '入退室とシステム通知の読み上げ', description: '接続中の VC で参加・退出した人の表示名と、読み上げ対象チャンネルの通知をプラグインが受け取り、音声合成先に送信する'}],
   ['discord.messages.read', {title: '投稿の読み取り', description: 'VC 接続中に呼び出し元チャンネルの投稿本文を受け取る'}],
   ['storage.personal', {label: 'データ保存', title: '個人の会話データ', description: '本人とチャンネルごとに個人の会話データを読み書きする'}],
   ['storage.channel', {label: 'データ保存', title: 'チャンネルの共有データ', description: '実行したチャンネルの共有データを読み書きする'}],

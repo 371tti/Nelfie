@@ -1009,6 +1009,7 @@ impl App {
             destination,
             input.focused.is_some(),
         );
+        input.display = call.turn.as_ref().map(|t| t.display.clone());
         input.settings = std::mem::take(&mut call.settings);
         input.state = std::mem::take(&mut call.state);
         input.can_manage = call.can_manage;
@@ -1085,15 +1086,14 @@ impl App {
             }
             Output::Text(text, _) => Ok(Reply::Text(text)),
             Output::Attachments(files) => Ok(Reply::Attachments(files)),
-            Output::Listen | Output::Leave => {
+            Output::Voice(action) => {
                 let (Actor::Discord(user), Some(channel)) = (actor, call.channel) else {
                     return Err(UserError(
                         "VC 操作は Discord のテキストチャンネルで実行してください。".into(),
                     )
                     .into());
                 };
-                self.voice_command(guild, user, channel, call, matches!(output, Output::Listen))
-                    .await
+                self.voice_command(guild, user, channel, call, action).await
             }
             Output::Ignore
             | Output::Playback(_)

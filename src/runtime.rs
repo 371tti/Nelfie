@@ -199,7 +199,14 @@ impl Command {
     }
 }
 
-pub use self::nelfie::plugin::interactions::Button;
+pub use self::nelfie::plugin::interactions::{Button, Presentation};
+
+pub type DisplayHint = std::sync::Arc<std::sync::OnceLock<Presentation>>;
+
+pub enum VoiceAction {
+    Listen { announcements: bool },
+    Leave,
+}
 
 pub enum Output {
     Embed(Box<Embed>, Vec<Button>),
@@ -211,8 +218,7 @@ pub enum Output {
     SavePersonal(String, Box<Output>, Option<String>),
     SaveChannel(String, Box<Output>, Option<String>),
     Mentions(bool, String),
-    Listen,
-    Leave,
+    Voice(VoiceAction),
     Ignore,
 }
 
@@ -229,9 +235,12 @@ pub struct Input {
     pub mentions_enabled: bool,
     pub focused: Option<String>,
     pub state: String,
+    pub display: Option<DisplayHint>,
 }
 
 struct Host {
+    display: Option<DisplayHint>,
+    announcements: bool,
     embed: Option<Box<Embed>>,
     buttons: Vec<Button>,
     state: String,
@@ -371,6 +380,34 @@ impl self::nelfie::plugin::interactions::Host for Host {
         self.state.clone()
     }
 
+    fn present(&mut self, style: Presentation) -> Result<(), String> {
+        let (Presentation::Subtext(text) | Presentation::Notice(text)) = &style;
+        if text.trim().is_empty()
+            || text.chars().any(char::is_control)
+            || text.encode_utf16().count() > 160
+        {
+            return Err("表示用の文は改行を含まない1〜160文字で指定してください".into());
+        }
+        if let Some(display) = &self.display {
+            display
+                .set(style)
+                .map_err(|_| "応答形式は1回だけ指定できます")?;
+        }
+        Ok(())
+    }
+
+    fn enable_announcements(&mut self) -> Result<(), String> {
+        if !self
+            .allowed
+            .iter()
+            .any(|s| s == crate::policy::ANNOUNCEMENTS)
+        {
+            return Err("VC 通知の読み上げが許可されていません".into());
+        }
+        self.announcements = true;
+        Ok(())
+    }
+
     fn set_embed(
         &mut self,
         title: String,
@@ -459,6 +496,8 @@ impl Runtime {
                 limits,
                 files: ResourceTable::new(),
                 access: None,
+                display: None,
+                announcements: false,
                 allowed: Vec::new(),
                 preference: None,
                 failure: None,
@@ -569,6 +608,7 @@ impl Runtime {
         let (mut store, guest) = self.instance(component).await?;
         let host = store.data_mut();
         host.state = input.state;
+        host.display = input.display;
         host.allowed = command.uses.clone();
         host.access = access;
         if let Some(arg) = focused {
@@ -665,9 +705,13 @@ impl Runtime {
                     && allowed(crate::policy::READ)
                     && command.arguments.is_empty() =>
             {
-                Ok(Output::Listen)
+                Ok(Output::Voice(VoiceAction::Listen {
+                    announcements: host.announcements,
+                }))
             }
-            CommandResponse::Leave if allowed(crate::policy::VOICE) => Ok(Output::Leave),
+            CommandResponse::Leave if allowed(crate::policy::VOICE) => {
+                Ok(Output::Voice(VoiceAction::Leave))
+            }
             CommandResponse::Ignore if request.message.is_some() => Ok(Output::Ignore),
             CommandResponse::Text(text) => {
                 ensure!(valid_text(&text), "応答は1〜2000文字で返してください");

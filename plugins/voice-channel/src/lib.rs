@@ -73,6 +73,7 @@ mod commands {
         if list.is_empty() {
             return Ok("該当する話者がいません。".into());
         }
+        ctx.notice("話者一覧を表示しました")?;
         Ok(summary(list))
     }
 
@@ -112,6 +113,7 @@ mod commands {
         #[arg("チャンネル辞書を表示")] shared: Option<bool>,
         #[arg("表示するページ", min = 1, max = 32)] page: Option<i64>,
     ) -> Result<String, String> {
+        ctx.notice("読み辞書を表示しました")?;
         dictionary::list(ctx, shared.unwrap_or(false), page.unwrap_or(1) as usize)
     }
 
@@ -184,12 +186,11 @@ mod commands {
         prefs
             .voices
             .insert(ctx.provider_id("voicevox/speech@1")?, voice);
-        prefs.save(format!(
-            "設定しました。{} / {}　{}",
-            speaker,
-            style,
-            voice.description()
-        ))
+        prefs.save(
+            ctx,
+            "話者設定を更新しました",
+            format!("{} / {}　{}", speaker, style, voice.description()),
+        )
     }
 
     /// 自分の読み上げ設定を確認します。
@@ -198,27 +199,35 @@ mod commands {
         uses = "user.settings",
         uses = "voicevox/speech@1.speakers"
     )]
-    fn status(ctx: &Context) -> Result<String, String> {
+    fn status(ctx: &Context) -> Result<nelfie_sdk::Embed, String> {
         let (voice, personal) = Preferences::read(ctx)?.voice(ctx)?;
-        let source = if personal {
-            "個人設定"
+        let speaker = catalog(ctx)?.into_iter().find_map(|person| {
+            person
+                .styles
+                .iter()
+                .find(|style| style.id == voice.speaker)
+                .map(|style| format!("{} / {}", person.name, style.name))
+        });
+        let title = if personal {
+            "自分の読み上げ設定"
         } else {
-            "既定設定"
+            "サーバーの既定設定"
         };
-        for person in catalog(ctx)? {
-            if let Some(style) = person.styles.iter().find(|s| s.id == voice.speaker) {
-                return Ok(format!(
-                    "{source}　{} / {}　{}",
-                    person.name,
-                    style.name,
-                    voice.description()
-                ));
-            }
-        }
-        Ok(format!(
-            "{source}　{}（現在利用できません）",
-            voice.description()
-        ))
+        ctx.notice(title)?;
+        Ok(nelfie_sdk::Embed::new(title)
+            .description(speaker.unwrap_or_else(|| "この話者は現在利用できません。".into()))
+            .field("話者 ID", voice.speaker.to_string(), true)
+            .field("話速", format!("{:.2} 倍", voice.speed), true)
+            .field("音高", format!("{:+.2}", voice.pitch), true)
+            .field(
+                "入退室・システム通知",
+                if ctx.setting("system_read")? == "true" {
+                    "オン"
+                } else {
+                    "オフ"
+                },
+                false,
+            ))
     }
 
     /// 自分の読み上げ設定を既定値に戻します。
@@ -230,7 +239,11 @@ mod commands {
     fn reset(ctx: &Context) -> Result<CommandResponse, String> {
         let mut prefs = Preferences::read(ctx)?;
         prefs.voices.remove(&ctx.provider_id("voicevox/speech@1")?);
-        prefs.save("読み上げ設定を既定値に戻しました。個人辞書は保持します。".into())
+        prefs.save(
+            ctx,
+            "読み上げ設定を既定値に戻しました",
+            "個人辞書は保持しています。".into(),
+        )
     }
 
     /// 参加中のボイスチャンネルでこのチャンネルの投稿を読み上げます。
@@ -238,13 +251,14 @@ mod commands {
         path = "vc join",
         uses = "discord.voice",
         uses = "discord.messages.read",
+        uses = "discord.voice.announcements",
         uses = "storage.channel",
         uses = "user.settings",
         uses = "voicevox/speech@1.synthesize"
     )]
     fn join(ctx: &Context) -> Result<CommandResponse, String> {
         let Some(message) = &ctx.message else {
-            return Ok(CommandResponse::Listen);
+            return ctx.listen(ctx.setting("system_read")? == "true");
         };
         let text = spoken_text(message);
         if text.is_empty() {

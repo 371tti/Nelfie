@@ -164,6 +164,25 @@ pub struct Context {
 }
 
 impl Context {
+    /// Add a single small line below a Discord reply. Does not enter saved history.
+    pub fn subtext(&self, text: &str) -> Result<(), String> {
+        interactions::present(&interactions::Presentation::Subtext(text.into()))
+    }
+
+    /// Give a system response a short public heading. Only the heading may
+    /// be announced in an opted-in voice session, never the response body.
+    pub fn notice(&self, title: &str) -> Result<(), String> {
+        interactions::present(&interactions::Presentation::Notice(title.into()))
+    }
+
+    /// Start a voice session, optionally including movement and system notices.
+    pub fn listen(&self, announcements: bool) -> Result<CommandResponse, String> {
+        if announcements {
+            interactions::enable_announcements()?;
+        }
+        Ok(CommandResponse::Listen)
+    }
+
     /// Save the invoking Discord user's setting atomically with SavePersonal or SaveChannel.
     /// Requires user.settings. An empty value removes the setting.
     pub fn stage_preference(&self, value: &str) -> Result<(), String> {

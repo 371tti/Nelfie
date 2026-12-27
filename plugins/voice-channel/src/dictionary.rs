@@ -27,7 +27,7 @@ impl Preferences {
         load(&ctx.preference)
     }
 
-    pub fn save(&self, message: String) -> Result<Reply, String> {
+    pub fn save(&self, ctx: &Context, title: &str, message: String) -> Result<Reply, String> {
         let value = if self.words.is_empty() && self.voices.is_empty() {
             String::new()
         } else {
@@ -38,6 +38,7 @@ impl Preferences {
                 "個人設定の容量を超えます。辞書の項目を減らしてください。".into(),
             ));
         }
+        ctx.notice(title)?;
         Ok(Reply::Preference((value, message)))
     }
 
@@ -162,6 +163,11 @@ pub fn edit(
             "{scope}辞書に「{word}」はありません。"
         )));
     };
+    let title = if reading.is_some() {
+        "読み辞書に登録しました"
+    } else {
+        "読み辞書から削除しました"
+    };
     if shared {
         let value = if channel.is_empty() {
             String::new()
@@ -173,9 +179,10 @@ pub fn edit(
                 "チャンネル辞書の容量を超えます。項目を減らしてください。".into(),
             ));
         }
+        ctx.notice(title)?;
         Ok(Reply::SaveChannel((value, SavedReply::Text(message))))
     } else {
-        settings.save(message)
+        settings.save(ctx, title, message)
     }
 }
 

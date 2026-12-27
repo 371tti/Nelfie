@@ -24,6 +24,7 @@ pub const CONTEXT: &str = "discord.context";
 pub const PROGRESS: &str = "discord.progress";
 pub const MENTIONS: &str = "discord.mentions";
 pub const RESPONSES: &str = "http.openai.responses";
+pub const ANNOUNCEMENTS: &str = "discord.voice.announcements";
 pub const VOICE: &str = "discord.voice";
 pub const READ: &str = "discord.messages.read";
 pub const SETTINGS: &str = "user.settings";
@@ -31,7 +32,16 @@ pub const SETTINGS: &str = "user.settings";
 pub fn builtin(id: &str) -> bool {
     matches!(
         id,
-        VOICE | READ | SETTINGS | PERSONAL | CHANNEL | MENTIONS | TYPING | CONTEXT | PROGRESS
+        VOICE
+            | ANNOUNCEMENTS
+            | READ
+            | SETTINGS
+            | PERSONAL
+            | CHANNEL
+            | MENTIONS
+            | TYPING
+            | CONTEXT
+            | PROGRESS
     )
 }
 

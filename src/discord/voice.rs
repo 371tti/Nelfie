@@ -34,24 +34,70 @@ pub(crate) struct Voice {
 
 #[derive(Default)]
 struct Guild {
-    users: HashMap<u64, u64>,
+    users: HashMap<u64, Participant>,
     call: Option<Call>,
 }
 
+struct Participant {
+    channel: u64,
+    name: Option<String>,
+}
+
+pub(crate) struct Movement {
+    pub guild: u64,
+    pub channel: u64,
+    pub user: u64,
+    pub name: Option<String>,
+    pub joined: bool,
+}
+
 impl Guild {
-    fn update(&mut self, state: &VoiceState) {
+    fn update(&mut self, state: &VoiceState) -> Option<Movement> {
         let user = state.user_id.get();
-        if let Some(channel) = state.channel_id
-            && !state.member.as_ref().is_some_and(|m| m.user.bot)
-        {
-            self.users.insert(user, channel.get());
-        } else {
-            self.users.remove(&user);
+        let previous = self.users.remove(&user);
+        if state.member.as_ref().is_some_and(|member| member.user.bot) {
+            return None;
         }
+        let channel = state.channel_id.map(Id::get);
+        let old_channel = previous.as_ref().map(|p| p.channel);
+        let name = state
+            .member
+            .as_ref()
+            .map(|m| {
+                m.nick
+                    .as_ref()
+                    .or(m.user.global_name.as_ref())
+                    .unwrap_or(&m.user.name)
+                    .clone()
+            })
+            .or_else(|| previous.and_then(|p| p.name));
+        if let Some(channel) = channel {
+            self.users.insert(
+                user,
+                Participant {
+                    channel,
+                    name: name.clone(),
+                },
+            );
+        }
+        let active = self.call.as_ref()?.channel;
+        let joined = channel == Some(active);
+        if joined == (old_channel == Some(active)) {
+            return None;
+        }
+        Some(Movement {
+            guild: state.guild_id?.get(),
+            channel: active,
+            user,
+            name,
+            joined,
+        })
     }
 
     fn occupied(&self, bot: u64, channel: u64) -> bool {
-        self.users.iter().any(|(&u, &c)| u != bot && c == channel)
+        self.users
+            .iter()
+            .any(|(&u, p)| u != bot && p.channel == channel)
     }
 }
 
@@ -93,7 +139,7 @@ impl Voice {
             .get(&guild)?
             .users
             .get(&user)
-            .copied()
+            .map(|p| p.channel)
     }
 
     fn disconnect(&self, id: u64, guild: &mut Guild) -> Result<()> {
@@ -106,7 +152,7 @@ impl Voice {
         Ok(())
     }
 
-    pub(crate) fn event(&self, event: &Event) {
+    pub(crate) fn event(&self, event: &Event) -> Option<Movement> {
         let mut guilds = self.guilds.lock().unwrap();
         let id = match event {
             Event::Ready(_) => {
@@ -115,7 +161,7 @@ impl Voice {
                         eprintln!("VC退出失敗: {e}");
                     }
                 }
-                return;
+                return None;
             }
             Event::GuildCreate(g) => {
                 let id = g.id().get();
@@ -130,16 +176,14 @@ impl Voice {
             }
             Event::GuildDelete(g) => g.id.get(),
             Event::VoiceStateUpdate(s) => {
-                let Some(id) = s.guild_id.map(Id::get) else {
-                    return;
-                };
+                let id = s.guild_id?.get();
                 let guild = guilds.entry(id).or_default();
                 let user = s.user_id.get();
-                guild.update(s);
-                let Some(call) = &guild.call else { return };
+                let movement = guild.update(s);
+                let call = guild.call.as_ref()?;
                 if guild.occupied(self.bot, call.channel) {
                     if user != self.bot {
-                        return;
+                        return movement;
                     }
                     if s.channel_id.map(Id::get) == Some(call.channel)
                         && !s.session_id.is_empty()
@@ -152,16 +196,14 @@ impl Voice {
                     {
                         call.handshake
                             .send_modify(|h| h.session = Some(s.session_id.clone()));
-                        return;
+                        return None;
                     }
                 }
                 id
             }
             Event::VoiceServerUpdate(s) => {
                 let id = s.guild_id.get();
-                let Some(call) = guilds.get(&id).and_then(|g| g.call.as_ref()) else {
-                    return;
-                };
+                let call = guilds.get(&id)?.call.as_ref()?;
                 if let Some(endpoint) = &s.endpoint {
                     let server = (endpoint.clone(), s.token.clone());
                     if call
@@ -172,12 +214,12 @@ impl Voice {
                         .is_none_or(|prev| prev == &server)
                     {
                         call.handshake.send_modify(|h| h.server = Some(server));
-                        return;
+                        return None;
                     }
                 }
                 id
             }
-            _ => return,
+            _ => return None,
         };
         if let Some(guild) = guilds.get_mut(&id)
             && let Err(e) = self.disconnect(id, guild)
@@ -187,6 +229,7 @@ impl Voice {
         if matches!(event, Event::GuildDelete(_)) {
             guilds.remove(&id);
         }
+        None
     }
 
     pub(crate) async fn join(&self, guild: u64, channel: u64) -> Result<Session> {
@@ -415,6 +458,39 @@ mod tests {
     use twilight_gateway::{Intents, Shard, ShardId};
 
     #[tokio::test]
+    async fn announce_only_members_crossing_the_active_channel_boundary() {
+        use serde_json::json;
+        let shard = Shard::new(ShardId::ONE, "test".into(), Intents::GUILD_VOICE_STATES);
+        let voice = Voice::new(shard.sender(), 1);
+        let state = |user: u64, channel: Option<u64>, bot: bool, member: bool| {
+            let mut data = json!({"guild_id":"2","channel_id":channel.map(|c|c.to_string()),"user_id":user.to_string(),
+                "deaf":false,"mute":false,"self_deaf":false,"self_mute":false,"self_video":false,
+                "session_id":"test","suppress":false});
+            if member {
+                data["member"] = json!({"user":{"id":user.to_string(),"username":"name","bot":bot,"discriminator":"0"},
+                    "nick":"太郎","roles":[],"flags":0,"deaf":false,"mute":false,"joined_at":"2026-01-01T00:00:00.000000+00:00"});
+            }
+            Event::VoiceStateUpdate(serde_json::from_value(data).unwrap())
+        };
+        assert!(voice.event(&state(3, Some(4), false, true)).is_none());
+        let mut pending = std::pin::pin!(voice.join(2, 4));
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(pending.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        assert!(voice.event(&state(9, Some(4), true, true)).is_none());
+        assert!(voice.event(&state(5, Some(8), false, true)).is_none());
+        let joined = voice.event(&state(5, Some(4), false, true)).unwrap();
+        assert!(joined.joined && joined.name.as_deref() == Some("太郎"));
+        assert!(voice.event(&state(5, Some(4), false, false)).is_none());
+        let left = voice.event(&state(5, None, false, false)).unwrap();
+        assert!(!left.joined && left.name.as_deref() == Some("太郎"));
+        assert!(voice.event(&state(3, None, false, false)).is_none());
+        assert!(voice.guilds.lock().unwrap()[&2].call.is_none());
+    }
+
+    #[tokio::test]
     async fn cancelled_join_releases_only_its_own_call() {
         let shard = Shard::new(ShardId::ONE, "test".into(), Intents::GUILD_VOICE_STATES);
         let voice = Voice::new(shard.sender(), 1);
@@ -425,7 +501,13 @@ mod tests {
             .entry(2)
             .or_default()
             .users
-            .insert(3, 4);
+            .insert(
+                3,
+                Participant {
+                    channel: 4,
+                    name: None,
+                },
+            );
         {
             let mut pending = std::pin::pin!(voice.join(2, 4));
             assert!(

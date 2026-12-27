@@ -25,6 +25,25 @@ async fn serve(router: Router) -> Result<String> {
     Ok(format!("http://{address}"))
 }
 
+#[test]
+fn discord_system_notices_are_opt_in_and_ignore_other_bots() {
+    let mut msg: super::Message = serde_json::from_value(json!({
+        "id":"1","channel_id":"10","guild_id":"2","type":6,
+        "author":{"id":"7","username":"hana","global_name":"はな","discriminator":"0"},
+        "content":"", "timestamp":"2026-01-01T00:00:00.000000+00:00","tts":false,
+        "mention_everyone":false,"mentions":[],"mention_roles":[],
+        "attachments":[],"embeds":[],"pinned":false
+    }))
+    .unwrap();
+    assert!(super::message_text(&msg, false).is_none());
+    assert_eq!(
+        super::message_text(&msg, true).as_deref(),
+        Some("はなさんがメッセージをピン留めしました。")
+    );
+    msg.author.bot = true;
+    assert!(super::message_text(&msg, true).is_none());
+}
+
 #[tokio::test]
 #[ignore = "requires the Rust wasm32-unknown-unknown target"]
 async fn speech_reaches_songbird_before_synthesis_finishes() -> Result<()> {
@@ -146,6 +165,14 @@ async fn speech_reaches_songbird_before_synthesis_finishes() -> Result<()> {
         .into(),
     )
     .await?;
+    let Reply::Embed { embed, .. } = app
+        .run(42, origin(2), "vc status", Default::default())
+        .await?
+    else {
+        panic!()
+    };
+    assert_eq!(embed.description.as_deref(), Some("A / B"));
+    assert!(embed.fields.iter().any(|f| f.value == "1.50 倍"));
     let (sub, ..) = app.command(42, origin(1), "vc join")?;
     let mut audio = timeout(
         Duration::from_secs(5),

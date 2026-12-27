@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "chat"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "nelfie-sdk",
  "serde",
@@ -5437,7 +5437,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voice-channel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nelfie-sdk",
  "regex-lite",

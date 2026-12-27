@@ -68,7 +68,9 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
         "reply_to":parent.map(|p| json!({
             "message":message_link(guild,p), "message_id":p.id.to_string(),
             "author":author(&p.author,p.member.as_ref().and_then(|m| m.nick.as_deref())),
-            "excerpt":p.content.chars().take(600).collect::<String>()
+            "excerpt":if p.author.id.get()==bot {
+                p.content.rsplit_once("\n-# モデル ").map_or(&p.content[..],|(text,_)|text)
+            } else { &p.content }.chars().take(600).collect::<String>()
         })),
     });
     Some(Turn {
@@ -76,8 +78,39 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
         requires_context: !explicit || text.is_empty(),
         metadata: metadata.to_string(),
         attachments: msg.attachments.clone(),
-        progress: None,
+        ..Default::default()
     })
+}
+
+// Discord counts UTF-16 code units. Only shorten the displayed text, never
+// the conversation record or the metadata line.
+pub(super) fn caption(content: Option<String>, note: Option<&String>) -> Option<String> {
+    let Some(note) = note else {
+        return content;
+    };
+    let mut text = content.unwrap_or_default();
+    let limit = 2000 - 4 - note.encode_utf16().count();
+    if text.encode_utf16().count() > limit {
+        let mut left = limit - 1;
+        text.truncate(
+            text.char_indices()
+                .find_map(|(i, c)| {
+                    if c.len_utf16() > left {
+                        return Some(i);
+                    }
+                    left -= c.len_utf16();
+                    None
+                })
+                .unwrap(),
+        );
+        text.push('…');
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str("-# ");
+    text.push_str(note);
+    Some(text)
 }
 
 async fn send(
@@ -130,6 +163,7 @@ pub(super) async fn respond(
     mut turn: Turn,
 ) -> Result<()> {
     let channel = message.channel_id;
+    let display = turn.display.clone();
     let (sender, mut updates) = mpsc::channel(1);
     turn.progress = Some(sender);
     let mut progress = None;
@@ -153,7 +187,7 @@ pub(super) async fn respond(
                     message.id,
                     progress,
                     None,
-                    &[notice("処理中", text, 0x5865f2)],
+                    &[notice::progress(text)],
                     &[],
                 ),
             )
@@ -166,11 +200,17 @@ pub(super) async fn respond(
     let (result, ()) = tokio::join!(run, report);
     let (text, embeds, files) = match result {
         Ok(None) => return Ok(()),
-        Ok(Some(Reply::Text(text))) => (Some(text), vec![], vec![]),
+        Ok(Some(Reply::Text(text))) => (
+            caption(Some(text), notice::subtext(&display)),
+            vec![],
+            vec![],
+        ),
         Ok(Some(Reply::Embed { embed, .. })) => (None, vec![*embed], vec![]),
-        Ok(Some(Reply::Attachments(mut files))) => {
-            (files[0].caption.take(), vec![], attachments(files))
-        }
+        Ok(Some(Reply::Attachments(mut files))) => (
+            caption(files[0].caption.take(), notice::subtext(&display)),
+            vec![],
+            attachments(files),
+        ),
         Ok(_) => unreachable!(),
         Err(error) => {
             eprintln!("Guild {guild} で会話の処理に失敗しました");
@@ -179,11 +219,7 @@ pub(super) async fn respond(
                 .map_or("応答を生成できませんでした。", |e| {
                     e.0.as_str()
                 });
-            (
-                None,
-                vec![notice("エラー", text.to_owned(), 0xed4245)],
-                vec![],
-            )
+            (None, vec![notice::error(text)], vec![])
         }
     };
     send(
@@ -215,6 +251,15 @@ mod tests {
     }
 
     #[test]
+    fn subtext_on_long_replies_and_files_stays_within_the_discord_limit() {
+        let note = "モデル test  ·  応答 780 ms".to_owned();
+        let text = caption(Some("🐈".repeat(1000)), Some(&note)).unwrap();
+        assert!(text.encode_utf16().count() <= 2000);
+        assert!(text.ends_with(&format!("…\n-# {note}")));
+        assert_eq!(caption(None, Some(&note)), Some(format!("-# {note}")));
+    }
+
+    #[test]
     fn reply_without_ping_includes_source_and_preserves_other_mentions() {
         let mut msg = message();
         assert!(incoming(1, 42, &msg).is_none());
@@ -222,7 +267,7 @@ mod tests {
         parent.id = Id::new(99);
         parent.author.id = Id::new(42);
         parent.author.bot = true;
-        parent.content = "前の回答".into();
+        parent.content = "前の回答\n-# モデル test  ·  応答 320 ms".into();
         msg.kind = MessageType::Reply;
         msg.referenced_message = Some(Box::new(parent));
         let turn = incoming(1, 42, &msg).unwrap();
@@ -232,6 +277,7 @@ mod tests {
             turn.metadata
                 .contains("https://discord.com/channels/1/9/99")
         );
+        assert!(!turn.metadata.contains("320 ms"));
         assert!(turn.metadata.contains("はな") && turn.metadata.contains("前の回答"));
         msg.referenced_message.as_mut().unwrap().author.id = Id::new(4);
         assert!(incoming(1, 42, &msg).is_none());

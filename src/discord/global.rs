@@ -1,4 +1,5 @@
-use crate::App;
+use super::notice;
+use crate::{App, Reply};
 use std::sync::Arc;
 use twilight_model::{
     application::{
@@ -11,6 +12,7 @@ use twilight_model::{
     oauth::ApplicationIntegrationType,
 };
 use twilight_util::builder::command::{CommandBuilder, IntegerBuilder};
+use twilight_util::builder::embed::{EmbedFieldBuilder, EmbedFooterBuilder};
 
 const WEB: &str = "web";
 const PLUGINS: &str = "plugins";
@@ -40,18 +42,23 @@ pub(super) fn definitions() -> Arc<[Command]> {
     commands.into()
 }
 
-pub(super) fn reply(app: &App, guild: u64, origin: &str, command: &CommandData) -> String {
+pub(super) fn reply(app: &App, guild: u64, origin: &str, command: &CommandData) -> Reply {
     let Some(plugins) = app.plugin_states(guild) else {
-        return "このサーバーはこの Bot の管理対象外です。".into();
+        return super::failure("このサーバーはこの Bot の管理対象外です。".into());
     };
     match command.name.as_str() {
         WEB => {
-            format!("[Web UI を開く]({origin}/guilds/{guild})\n管理画面へのログインが必要です。")
+            let url = format!("{origin}/guilds/{guild}");
+            notice::reply(notice::card("サーバー管理",format!("[Web UI を開く]({url})\nDiscord でログインすると、プラグインの導入・設定・更新ができます。"))
+                .url(url).footer(EmbedFooterBuilder::new("Nelfie  ·  あなたにだけ表示中")))
         }
         PLUGINS => {
             const SIZE: usize = 20;
             if plugins.is_empty() {
-                return "導入済みのプラグインはありません。".into();
+                return notice::info(
+                    "プラグイン一覧",
+                    "導入済みのプラグインはありません。\n`/web` から管理画面を開けます。",
+                );
             }
             let page = command
                 .options
@@ -63,20 +70,32 @@ pub(super) fn reply(app: &App, guild: u64, origin: &str, command: &CommandData) 
                 .unwrap_or(1);
             let pages = plugins.len().div_ceil(SIZE);
             if !(1..=pages).contains(&page) {
-                return format!("ページは 1〜{pages} の範囲で指定してください。");
+                return super::failure(format!("ページは 1〜{pages} の範囲で指定してください。"));
             }
-            let mut text = format!(
-                "**導入済みプラグイン**　{} 件　{page}/{pages}",
-                plugins.len()
-            );
-            for (id, enabled) in plugins.iter().skip((page - 1) * SIZE).take(SIZE) {
-                text.push_str(&format!(
-                    "\n`{id}`　{}",
-                    if *enabled { "有効" } else { "無効" }
-                ));
+            let active = plugins.iter().filter(|(_, on)| *on).count();
+            let mut card = notice::card(
+                "プラグイン一覧",
+                format!(
+                    "導入済み **{}** 件　・　有効 **{active}** 件",
+                    plugins.len()
+                ),
+            )
+            .footer(EmbedFooterBuilder::new(format!(
+                "Nelfie  ·  {page} / {pages} ページ"
+            )));
+            let selected = plugins.iter().skip((page - 1) * SIZE).take(SIZE);
+            for (state, label) in [(true, "有効"), (false, "無効")] {
+                let list = selected
+                    .clone()
+                    .filter(|(_, on)| *on == state)
+                    .map(|(id, _)| format!("`{id}`"))
+                    .collect::<Vec<_>>();
+                for group in list.chunks(10) {
+                    card = card.field(EmbedFieldBuilder::new(label, group.join("\n")).inline());
+                }
             }
-            text
+            notice::reply(card)
         }
-        _ => "このコマンドは現在利用できません。".into(),
+        _ => super::failure("このコマンドは現在利用できません。".into()),
     }
 }

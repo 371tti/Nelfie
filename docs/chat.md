@@ -1,6 +1,6 @@
 # AI チャットの設計
 
-[旧 Nelfie の応答フロー](https://github.com/371tti/Nelfie/blob/b7f41ed57cf75ba84f79fceacb8bac31b9bbf1a9/docs/chat-flow.md)と [開発ブランチのコマンド](https://github.com/371tti/Nelfie/blob/6bcadc35d9a315b084666001c928f6096d5f3f89/plugins/chat/manifest.yaml) を起点にする。個人とチャンネルの会話で [AI ツール](tools.md) を使い、テキストや添付ファイルで返信できる。Chat 0.5.0 と OpenAI Provider 0.2.0 は画像付き会話と成果物の確認に対応する。
+[旧 Nelfie の応答フロー](https://github.com/371tti/Nelfie/blob/b7f41ed57cf75ba84f79fceacb8bac31b9bbf1a9/docs/chat-flow.md)と [開発ブランチのコマンド](https://github.com/371tti/Nelfie/blob/6bcadc35d9a315b084666001c928f6096d5f3f89/plugins/chat/manifest.yaml) を起点にする。個人とチャンネルの会話で [AI ツール](tools.md) を使い、テキストや添付ファイルで返信できる。Chat 0.5.1 と OpenAI Provider 0.2.0 は画像付き会話と成果物の確認に対応する。
 
 ## 責務
 
@@ -18,7 +18,7 @@ target/debug/nelfie build plugins/chat
 
 [Web UI](servers.md) でレジストリからインストールするか、セルフホストの `--allow-local` で各ディレクトリの `dist/*.zip` を選ぶ。公式ホストでは両パッケージの実行承認が必要。API キーは [Provider の設定](../plugins/openai-provider/config.yaml) に対応する管理画面で入力する。配布する YAML には書き込まない。
 
-Chat 0.4.0 と OpenAI Provider 0.1.2 を使っている場合は、Guild 管理でどちらかの「更新を確認」を開く。Chat 0.5.0 は `openai-provider/text@3` を使うため、Provider 0.2.0 とまとめて更新できる。追加の権限と、画像・返信元・ユーザー情報の送信範囲を確認する。既存の任意 API とチャンネル購読は、更新画面で再許可したものだけを引き継ぐ。更新後に管理画面で任意 API を選び直したり、各チャンネルで `/chat enable` を実行したりすることもできる。
+Chat 0.4.0 と OpenAI Provider 0.1.2 を使っている場合は、Guild 管理でどちらかの「更新を確認」を開く。Chat 0.5.1 は `openai-provider/text@3` を使うため、Provider 0.2.0 とまとめて更新できる。追加の権限と、画像・返信元・ユーザー情報の送信範囲を確認する。既存の任意 API とチャンネル購読は、更新画面で再許可したものだけを引き継ぐ。更新後に管理画面で任意 API を選び直したり、各チャンネルで `/chat enable` を実行したりすることもできる。
 
 1. Guild 管理者は `openai-provider` を導入し、API キーとモデル一覧を設定して有効にする。新規導入時の既定モデルは `gpt-6-luna`。更新時には既存のモデル一覧とチャンネルの選択を引き継ぐ。次に `chat` を導入し、提供元と権限を確認して有効にする。
 2. `/chat ask message:こんにちは` は Guild・チャンネル・本人ごとの会話で、返答は本人にだけ表示する。`reset:true` で最初から話せる。メッセージなしで `reset:true` だけを指定すると、推論を行わず自分の履歴を消去する。`tool` で今回だけ使うツールを選べる。`off` で無効にする。Web の実行テストは Discord と異なる領域に置く。
@@ -26,6 +26,10 @@ Chat 0.4.0 と OpenAI Provider 0.1.2 を使っている場合は、Guild 管理�
 4. `/chat status` で動作と現在のモデルを確認する。`/chat model list` と `/chat model set` の補完は同じ一覧を使う。`/chat model get` で選択中のモデルを表示する。モデル一覧はカンマ区切りで先頭が既定値。現在のモデルを一覧から削除した場合も先頭を使う。`/chat prompt text:…` でプロンプトを設定し、`text:reset` で Guild の既定に戻す。
 
 メンションの開始と停止、共有履歴の消去、モデルとプロンプトの変更には Discord のチャンネル管理またはサーバー管理権限が必要。Web のコマンドテストは管理用のテスト領域で動き、メンションの設定には使用できない。メンションへの返信は `--discord-test` でもチャンネル全員から見える。Bot にチャンネルの閲覧、メッセージ送信、メッセージ履歴の閲覧を許可する。画像や音声を返す場合はファイルの添付も許可する。
+
+### 回答のモデルと応答時間
+
+Chat 0.5.1 以降では、`/chat ask`、メンション、Bot 宛ての返信に対する最終回答の末尾に、使用したモデル名と応答時間を小さく表示する。画像付きの回答では添付の説明の末尾に表示する。応答時間は Chat が処理を始めてから回答を生成するまでの経過時間で、ツールの実行を含む。順番待ちと Discord への送信時間は含まない。表示用の行は会話履歴や返信元の抜粋に含めない。
 
 ## 画像と Discord の参照
 

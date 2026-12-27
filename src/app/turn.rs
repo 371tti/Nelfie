@@ -20,6 +20,7 @@ pub(crate) struct Turn {
     pub metadata: String,
     pub attachments: Vec<Attachment>,
     pub progress: Option<mpsc::Sender<String>>,
+    pub display: crate::runtime::DisplayHint,
 }
 
 impl From<&str> for Turn {

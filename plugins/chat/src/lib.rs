@@ -38,6 +38,7 @@ mod commands {
         reset: bool,
         choice: &str,
     ) -> Result<Reply, String> {
+        let started = nelfie_sdk::monotonic_time();
         let message = message.trim();
         let discord: DiscordContext = ctx.json("discord.context", &json!({}))?;
         if (message.is_empty() && discord.images.is_empty()) || message.chars().count() > 2000 {
@@ -101,6 +102,11 @@ mod commands {
                 message,
             }),
         )?;
+        let elapsed = nelfie_sdk::monotonic_time().saturating_sub(started);
+        ctx.subtext(&format!(
+            "モデル {model}  ·  応答 {} ms",
+            elapsed.as_millis()
+        ))?;
         history.append(question, text, discord.images, generated);
         history.store((!private).then_some(channel), reply)
     }
@@ -405,6 +411,7 @@ mod commands {
         if !ctx.can_manage {
             return Ok(Reply::Text(DENIED.into()));
         }
+        ctx.notice("チャットの応答を有効にしました")?;
         Ok(Reply::Mentions((
             true,
             "メンションと Bot 宛ての返信に応答します。本文、名前・ID、返信元、添付・生成画像、共有の履歴・要約・固定メモ、本人が有効にした公開用の記憶が推論先に送られます。".into(),
@@ -413,11 +420,15 @@ mod commands {
 
     /// このチャンネルのメンション・返信への応答を停止します。
     #[command(path = "chat disable", uses = "discord.mentions")]
-    fn disable(ctx: &Context) -> Reply {
+    fn disable(ctx: &Context) -> Result<Reply, String> {
         if !ctx.can_manage {
-            return Reply::Text(DENIED.into());
+            return Ok(Reply::Text(DENIED.into()));
         }
-        Reply::Mentions((false, "メンション・返信への応答を停止しました。".into()))
+        ctx.notice("チャットの応答を停止しました")?;
+        Ok(Reply::Mentions((
+            false,
+            "このチャンネルのメンション・返信には応答しません。".into(),
+        )))
     }
 
     /// このチャンネルの共有履歴、要約、固定メモを消去します。
@@ -428,6 +439,7 @@ mod commands {
         }
         let mut channel: Channel = load(&ctx.channel)?;
         channel.history = History::default();
+        ctx.notice("共有の会話履歴を消去しました")?;
         channel.reply("共有の会話履歴、要約、固定メモを消去しました。")
     }
 
@@ -438,29 +450,38 @@ mod commands {
         uses = "storage.channel",
         uses = "openai-provider/text@3.models"
     )]
-    fn status(ctx: &Context) -> Result<String, String> {
+    fn status(ctx: &Context) -> Result<nelfie_sdk::Embed, String> {
         let mut channel: Channel = load(&ctx.channel)?;
         let history = History::open(ctx, &mut channel, false)?;
-        Ok(format!(
-            "メンション・返信への応答　{}\nモデル　{}\n共有履歴　{} 往復\n共有の固定メモ　{}\nプロンプト　{}",
-            if ctx.mentions_enabled {
-                "有効"
-            } else {
-                "無効"
-            },
-            channel.selected(ctx)?,
-            history.turns.len(),
-            if history.note.is_empty() {
-                "未設定"
-            } else {
-                "設定済み"
-            },
-            if channel.prompt.is_some() {
-                "チャンネル専用"
-            } else {
-                "Guild 既定"
-            }
-        ))
+        let mut card = nelfie_sdk::Embed::new("チャンネルの AI チャット");
+        card = if ctx.mentions_enabled {
+            card.description("メンションと Bot 宛ての返信に応答します。")
+                .color(0x23a55a)
+        } else {
+            card.description("このチャンネルでは共有の応答を停止しています。")
+                .color(0x80848e)
+        };
+        Ok(card
+            .field("モデル", channel.selected(ctx)?, true)
+            .field("共有履歴", format!("{} 往復", history.turns.len()), true)
+            .field(
+                "固定メモ",
+                if history.note.is_empty() {
+                    "未設定"
+                } else {
+                    "設定済み"
+                },
+                true,
+            )
+            .field(
+                "プロンプト",
+                if channel.prompt.is_some() {
+                    "チャンネル専用"
+                } else {
+                    "サーバーの既定値"
+                },
+                true,
+            ))
     }
 
     /// チャンネルのシステムプロンプトを変更します。reset で既定に戻します。

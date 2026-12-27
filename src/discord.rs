@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 mod chat;
 pub(crate) mod global;
+pub(crate) mod notice;
 mod options;
 mod sync;
 pub(crate) mod voice;
@@ -35,7 +36,6 @@ use twilight_model::{
     id::Id,
 };
 use twilight_util::builder::command::{CommandBuilder, SubCommandBuilder, SubCommandGroupBuilder};
-use twilight_util::builder::embed::EmbedBuilder;
 
 // Discord registers one command ID per root. Keep leaves separate in the
 // manifest so each handler retains its own argument types and permissions.
@@ -221,26 +221,18 @@ fn modal_fields(components: Vec<ModalInteractionComponent>) -> Result<crate::con
     Ok(values)
 }
 
-fn notice(title: &str, text: String, color: u32) -> Embed {
-    EmbedBuilder::new()
-        .title(title)
-        .description(text)
-        .color(color)
-        .build()
-}
-
 fn failure(text: String) -> Reply {
     Reply::Embed {
-        embed: Box::new(notice("エラー", text, 0xed4245)),
+        embed: Box::new(notice::error(text)),
         buttons: vec![],
     }
 }
 
-fn command_message(reply: Reply) -> (Embed, Vec<Component>) {
+fn command_message(reply: Reply, title: &str) -> (Embed, Vec<Component>) {
     let (embed, buttons) = match reply {
         Reply::Embed { embed, buttons } => (*embed, buttons),
-        Reply::Buttons { content, buttons } => (notice("Nelfie", content, 0x5865f2), buttons),
-        Reply::Text(text) => (notice("Nelfie", text, 0x5865f2), vec![]),
+        Reply::Buttons { content, buttons } => (notice::card(title, content).build(), buttons),
+        Reply::Text(text) => (notice::card(title, text).build(), vec![]),
         _ => unreachable!("attachments and forms are delivered separately"),
     };
     (
@@ -295,7 +287,7 @@ fn interaction_response(reply: Reply) -> InteractionResponse {
         reply => {
             data.flags = Some(MessageFlags::EPHEMERAL);
             data.allowed_mentions = Some(AllowedMentions::default());
-            let (embed, components) = command_message(reply);
+            let (embed, components) = command_message(reply, "操作結果");
             data.embeds = Some(vec![embed]);
             if !components.is_empty() {
                 data.components = Some(components);
@@ -372,7 +364,7 @@ async fn respond(
             .create_response(
                 interaction.id,
                 &interaction.token,
-                &interaction_response(Reply::Text(reply)),
+                &interaction_response(reply),
             )
             .await?;
         return Ok(());
@@ -458,6 +450,11 @@ async fn respond(
             .await?;
         return Ok(());
     }
+    let private = test_mode || resolved.as_ref().is_some_and(|r| r.private);
+    let title = resolved
+        .as_ref()
+        .map(|r| format!("/{}", r.name))
+        .unwrap_or_default();
     let start = Instant::now();
     client
         .create_response(
@@ -465,16 +462,15 @@ async fn respond(
             &interaction.token,
             &InteractionResponse {
                 kind: InteractionResponseType::DeferredChannelMessageWithSource,
-                data: (test_mode || resolved.as_ref().is_some_and(|r| r.private)).then(|| {
-                    InteractionResponseData {
-                        flags: Some(MessageFlags::EPHEMERAL),
-                        ..Default::default()
-                    }
+                data: private.then(|| InteractionResponseData {
+                    flags: Some(MessageFlags::EPHEMERAL),
+                    ..Default::default()
                 }),
             },
         )
         .await?;
     let elapsed = start.elapsed().as_millis() as u64;
+    let display = crate::runtime::DisplayHint::default();
     let reply = if let Some(DiscordRequest {
         source,
         name,
@@ -488,6 +484,7 @@ async fn respond(
             metadata: serde_json::json!({"author":author,"mentions":users,"channel":format!("<#{channel}>"), "guild_id":guild.to_string()}).to_string(),
             attachments: uploads,
             progress: Some(sender),
+            display: display.clone(),
             ..Default::default()
         };
         let run = app.run_turn(
@@ -510,7 +507,7 @@ async fn respond(
                 if updates.is_closed() {
                     break;
                 }
-                let embeds = [notice("処理中", text, 0x5865f2)];
+                let embeds = [notice::progress(text)];
                 let update = client
                     .update_response(&interaction.token)
                     .allowed_mentions(Some(&allowed))
@@ -538,10 +535,16 @@ async fn respond(
     let update = client
         .update_response(&interaction.token)
         .allowed_mentions(Some(&mentions));
+    let heading = notice::heading(&reply, &display);
+    let subtext = notice::subtext(&display);
     let sent = match reply {
+        Reply::Text(text) if subtext.is_some() => {
+            let content = chat::caption(Some(text), subtext);
+            update.content(content.as_deref()).embeds(Some(&[])).await
+        }
         Reply::Form { .. } => unreachable!("only a button can open a modal"),
         Reply::Attachments(mut files) => {
-            let caption = files[0].caption.take();
+            let caption = chat::caption(files[0].caption.take(), subtext);
             update
                 .content(caption.as_deref())
                 .embeds(Some(&[]))
@@ -549,7 +552,7 @@ async fn respond(
                 .await
         }
         reply => {
-            let (embed, components) = command_message(reply);
+            let (embed, components) = command_message(reply, heading.unwrap_or(&title));
             update
                 .embeds(Some(&[embed]))
                 .components(Some(&components))
@@ -560,16 +563,14 @@ async fn respond(
         eprintln!("Guild {guild} への応答を送信できませんでした");
         if client
             .update_response(&interaction.token)
-            .embeds(Some(&[notice(
-                "エラー",
-                "応答の送信に失敗しました。".into(),
-                0xed4245,
-            )]))
+            .embeds(Some(&[notice::error("応答の送信に失敗しました。")]))
             .await
             .is_err()
         {
             client.delete_response(&interaction.token).await?;
         }
+    } else if !private && let Some(text) = heading {
+        app.voice_notice(guild, channel, user, text.to_owned());
     }
     Ok(())
 }
@@ -789,7 +790,10 @@ mod tests {
         assert_eq!(data.components.unwrap().len(), 1);
         let embed = data.embeds.unwrap().remove(0);
         assert_eq!(embed.description.as_deref(), Some("<@42>"));
-        assert_ne!(embed.color, command_message(failure("失敗".into())).0.color);
+        assert_ne!(
+            embed.color,
+            command_message(failure("失敗".into()), "操作結果").0.color
+        );
     }
 
     #[test]

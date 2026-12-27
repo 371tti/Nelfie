@@ -233,7 +233,7 @@ async fn voice_requires_exact_review_and_guild_grants() -> Result<()> {
         let selection = Selection {
             publisher: publisher.into(),
             id: "voice-channel".into(),
-            version: "0.2.0".parse()?,
+            version: "0.3.0".parse()?,
             digest: digest(&channel),
         };
         let delivery = Delivery::Registry {
@@ -243,6 +243,7 @@ async fn voice_requires_exact_review_and_guild_grants() -> Result<()> {
                 "voicevox/speech@1.speakers",
                 "voicevox/speech@1.synthesize",
                 "discord.voice",
+                "discord.voice.announcements",
                 "discord.messages.read",
                 "storage.channel",
                 "user.settings",
@@ -293,13 +294,16 @@ async fn voice_requires_exact_review_and_guild_grants() -> Result<()> {
     drop(app);
     let app = open().await?;
     let source = &app.discord_commands(7)[0].1;
-    let Reply::Text(mine) = app
+    let Reply::Embed { embed: mine, .. } = app
         .run(7, discord(source), "vc status", Values::new())
         .await?
     else {
         panic!()
     };
-    assert!(mine.contains("ノーマル") && mine.contains("1.5"));
+    assert!(
+        mine.description.unwrap().contains("ノーマル")
+            && mine.fields.iter().any(|f| f.value == "1.50 倍")
+    );
     let other = Origin::Discord {
         can_manage: false,
         channel: 100,
@@ -308,13 +312,14 @@ async fn voice_requires_exact_review_and_guild_grants() -> Result<()> {
         elapsed: 5,
         attachment_limit: 1024,
     };
-    let Reply::Text(theirs) = app.run(7, other, "vc status", Values::new()).await? else {
+    let Reply::Embed { embed: theirs, .. } = app.run(7, other, "vc status", Values::new()).await?
+    else {
         panic!()
     };
-    assert!(theirs.contains("あまあま"));
+    assert!(theirs.description.as_deref().unwrap().contains("あまあま"));
     app.run(7, discord(source), "vc reset", Values::new())
         .await?;
-    let Reply::Text(reset) = app
+    let Reply::Embed { embed: reset, .. } = app
         .run(7, discord(source), "vc status", Values::new())
         .await?
     else {
