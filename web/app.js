@@ -8,6 +8,9 @@ const filter = $('#filter')
 const apiFilter = $('#api-filter')
 const selectedVersions = new Map()
 const upload = $('#upload')
+const welcome = $('#welcome')
+const session = $('#session')
+const workspace = $('#workspace')
 const moderation = registryPage && new URLSearchParams(location.search).has('moderate')
 let me
 let writable
@@ -48,12 +51,13 @@ async function api(path, data, headers = {}) {
   })
   if (response.status === 401) {
     dialog.close()
-    $('#workspace').hidden = true
-    $('#welcome').hidden = false
+    me = null
+    workspace.hidden = true
+    welcome.hidden = false
     const error = await response.json()
     $('#login').hidden = Boolean(error.local_login)
-    const message = error.local_login ? error.error : '管理する Guild を選ぶにはログインしてください。'
-    $('#session').textContent = message
+    const message = error.local_login ? error.error : '管理する Guild を選択するには、Discord でログインしてください。'
+    session.textContent = message
     throw Error(message)
   }
   const attachment = response.headers.get('content-disposition')?.match(/^attachment; filename=([a-zA-Z0-9._-]+)$/)
@@ -1565,7 +1569,7 @@ function showRegistration(state) {
 async function loadGuild() {
   clearTimeout(syncTimer)
   $('#discord-status').hidden = true
-  $('#workspace').inert = true
+  workspace.inert = true
   $('#error').hidden = true
   upload.disabled = true
   try {
@@ -1615,7 +1619,7 @@ async function loadGuild() {
     }
     $('#error').hidden = false
   } finally {
-    $('#workspace').inert = false
+    workspace.inert = false
   }
 }
 
@@ -1638,7 +1642,10 @@ function chooseFile() {
 
 async function start() {
   me = await api('/api/me')
-  writable = await api('/api/registry/access')
+  if (registryPage || me.admin) {
+    session.textContent = 'レジストリの権限を確認しています'
+    writable = await api('/api/registry/access')
+  }
   if (moderation && !(me.admin && writable)) {
     location.replace('/registry')
     return
@@ -1657,17 +1664,16 @@ async function start() {
     $('#guild').hidden = $('#guild-link').hidden = $('#permission-guide').hidden = true
   }
   if (!guild) {
-    $('#session').textContent = requested ? 'この Guild を管理する権限がありません。' : '管理できる Guild がありません。'
+    session.textContent = requested ? 'この Guild を管理する権限がありません。' : '管理できる Guild がありません。'
     if (me.can_admin && !me.admin) {
-      $('#session').textContent = 'この Guild を開くには管理者モードをオンにしてください。'
-      setupAdmin($('#session'))
-      $('#welcome').append($('#admin'))
+      session.textContent = 'この Guild を開くには管理者モードをオンにしてください。'
+      setupAdmin(session)
+      welcome.append($('#admin'))
     }
     const back = el('a', 'ui-button-secondary', 'Guild 管理に戻る')
     back.href = '/'
     if (!me.guilds.length) {back.href = '/registry'; back.textContent = 'レジストリへ'}
-    $('#welcome').append(back)
-    $('#welcome').append($('#logout'))
+    welcome.append(back, $('#logout'))
     return
   }
   if (guild.id && !requested) history.replaceState(null, '', destination(guild.id))
@@ -1705,11 +1711,18 @@ async function start() {
   search.oninput = filter.onchange = render
   upload.hidden = !me.local || registryPage || Boolean(pluginId)
   upload.onclick = chooseFile
-  $('#welcome').hidden = true
-  $('#workspace').hidden = false
+  session.textContent = (pluginId ? 'プラグイン設定' : $('#page-title').textContent) + 'を読み込んでいます'
   await loadGuild()
+  if (me) {
+    welcome.hidden = true
+    workspace.hidden = false
+  }
 }
 window.addEventListener('pageshow', event => {
   if (event.persisted) location.reload()
 })
-start().catch(error => feedback($('#session'), error.message, true))
+start().catch(error => {
+  if (me === null) return
+  feedback(session, error.message, true)
+  welcome.append(button('再読み込み', () => location.reload()))
+}).finally(() => { $('#loading').hidden = true })

@@ -12,12 +12,15 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <div id="welcome" class="layout-stack">
+  <main id="welcome" class="layout-stack min-h-screen">
     <strong class="brand layout-cluster gap-half"><span data-icon="message-2" aria-hidden="true"></span>Nelfie</strong>
-    <div id="session" role="status">読み込み中…</div>
-    <div><a id="login" class="ui-button-primary" href="/auth/login" hidden>Discord でログイン</a></div>
+    <div id="loading" class="ui-gradient-sweep">
+      <progress aria-labelledby="session"></progress>
+    </div>
+    <div id="session" role="status">ログイン状態を確認しています</div>
+    <a id="login" class="ui-button-primary" href="/auth/login" hidden>Discord でログイン</a>
     <noscript>管理画面の操作には JavaScript が必要です。</noscript>
-  </div>
+  </main>
   <div id="workspace" class="layout-sidebar-left gap-0" hidden>
     <aside class="area-sidebar">
       <strong class="brand layout-cluster gap-half"><span data-icon="message-2" aria-hidden="true"></span>Nelfie</strong>
@@ -93,10 +96,10 @@
           <summary>権限レベルの見方　<span id="permission-limit"></span></summary>
           <p>一覧にはプラグイン本体が使う最高レベルを表示します。操作ごとに許可が必要で、API の呼び出し先にも Bot の上限が適用されます。</p>
           <ul>
-            <li><strong>L0 基本</strong>　時刻や乱数の取得、コマンドへの 1 回の応答</li>
-            <li><strong>L1 対話・API 提供</strong>　ボタン、フォーム、入力中の表示、API の公開</li>
-            <li><strong>L2 保存・API 連携</strong>　個人やチャンネルのデータ保存、ほかのプラグインの呼び出し</li>
-            <li><strong>L3 外部送信・投稿受信・VC</strong>　外部サービスへの送信、メンションや投稿の受信、VC 接続</li>
+            <li><strong>L0 基本</strong> 時刻や乱数の取得、コマンドへの 1 回の応答</li>
+            <li><strong>L1 対話・API 提供</strong> ボタン、フォーム、入力中の表示、API の公開</li>
+            <li><strong>L2 保存・API 連携</strong> 個人やチャンネルのデータ保存、ほかのプラグインの呼び出し</li>
+            <li><strong>L3 外部送信・投稿受信・VC</strong> 外部サービスへの送信、メンションや投稿の受信、VC 接続</li>
           </ul>
         </details>
         <div id="installed" class="layout-stack gap-0"></div>

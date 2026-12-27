@@ -661,15 +661,44 @@ pub fn router(
                 .layer(DefaultBodyLimit::max(MAX_PACKAGE)),
         );
     }
-    let dashboard = ServeFile::new(web_dir.join("index.html"));
     api.route_layer(middleware::from_fn_with_state(w.clone(), guard))
         .with_state(w)
         .merge(auth.routes())
+        .merge(dashboard(web_dir))
+        .layer(middleware::from_fn(response_headers))
+}
+
+fn dashboard(web_dir: &std::path::Path) -> Router {
+    let dashboard = ServeFile::new(web_dir.join("index.html"));
+    Router::new()
         .route_service("/guilds/{guild}", dashboard.clone())
         .route_service("/guilds/{guild}/plugins/{plugin}", dashboard.clone())
         .route_service("/registry", dashboard)
         .fallback_service(ServeDir::new(web_dir))
-        .layer(middleware::from_fn(response_headers))
+        .layer(middleware::from_fn(cache_assets))
+}
+
+async fn cache_assets(request: Request, next: Next) -> Response {
+    // Match only real asset paths. Dashboard routes can end in a plugin ID.
+    let path = request.uri().path();
+    let cache = if path.starts_with("/liner-css/static/fonts/") && path.ends_with(".woff2") {
+        "public, max-age=2592000"
+    } else if path == "/favicon.ico"
+        || (path.starts_with("/static/icons/") || path.starts_with("/liner-css/static/icons/"))
+            && path.ends_with(".svg")
+    {
+        "public, max-age=86400"
+    } else {
+        // HTML, JS and CSS revalidate through ServeDir's Last-Modified handling.
+        "no-cache"
+    };
+    let mut response = next.run(request).await;
+    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, cache.parse().unwrap());
+    }
+    response
 }
 
 async fn response_headers(request: Request, next: Next) -> Response {
@@ -679,6 +708,50 @@ async fn response_headers(request: Request, next: Next) -> Response {
     headers.insert(header::CONTENT_SECURITY_POLICY, policy.parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert("no-store".parse().unwrap());
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn only_public_assets_can_be_reused_without_revalidation() {
+        let routes = Router::new()
+            .route("/api/me", get(|| async { Json(json!({"user":"private"})) }))
+            .merge(dashboard(std::path::Path::new("web")))
+            .layer(middleware::from_fn(response_headers));
+        let request = |path: &str| Request::get(path).body(axum::body::Body::empty()).unwrap();
+        for (path, policy) in [
+            (
+                "/liner-css/static/fonts/UDEVGothicHSLG-Regular.woff2",
+                "public, max-age=2592000",
+            ),
+            ("/static/icons/package.svg", "public, max-age=86400"),
+            ("/app.js", "no-cache"),
+            ("/management.css", "no-cache"),
+            ("/guilds/42/plugins/example.svg", "no-cache"),
+        ] {
+            let response = routes.clone().oneshot(request(path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let headers = response.headers();
+            assert_eq!(headers[header::CACHE_CONTROL], policy);
+            let mut check = request(path);
+            check.headers_mut().insert(
+                header::IF_MODIFIED_SINCE,
+                headers[header::LAST_MODIFIED].clone(),
+            );
+            let cached = routes.clone().oneshot(check).await.unwrap();
+            assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(cached.headers()[header::CACHE_CONTROL], policy);
+        }
+        for path in ["/api/me", "/static/icons/missing.svg"] {
+            let response = routes.clone().oneshot(request(path)).await.unwrap();
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        }
+    }
 }
