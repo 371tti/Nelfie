@@ -718,6 +718,9 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                         ]
                     }
                     "second" => {
+                        let reasoning = input.iter().find(|item| item["type"] == "reasoning").unwrap();
+                        assert_eq!(reasoning["encrypted_content"].as_str().unwrap().len(),12000);
+                        assert!(reasoning.get("content").is_none());
                         for result in &input[input.len()-2..] {
                             assert_eq!(result["output"][1]["type"],"input_image");
                             assert!(result["output"][1]["image_url"].as_str().unwrap().starts_with("data:image/png;base64,iVBOR"));

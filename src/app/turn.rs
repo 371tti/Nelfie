@@ -211,7 +211,7 @@ impl Images {
     pub(super) fn resolve(&self, scope: Option<&Scope>, request: &mut Value) -> Result<()> {
         let mut budget = 24 << 20;
         let mut remaining = 12;
-        let Some(input) = request["input"].as_array_mut() else {
+        let Some(input) = request.get_mut("input").and_then(Value::as_array_mut) else {
             return Ok(());
         };
         for item in input.iter_mut().rev() {
@@ -220,7 +220,7 @@ impl Images {
             } else {
                 "content"
             };
-            let Some(parts) = item[field].as_array_mut() else {
+            let Some(parts) = item.get_mut(field).and_then(Value::as_array_mut) else {
                 continue;
             };
             for part in parts
