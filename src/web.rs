@@ -73,7 +73,11 @@ async fn guard(
     if request.method() == Method::POST && !headers.get("x-nelfie").is_some_and(|v| v == "1") {
         return error(StatusCode::FORBIDDEN, "管理画面から操作してください");
     }
-    let session = match w.auth.authorize(headers, guild).await {
+    let session = match w
+        .auth
+        .authorize(headers, guild, request.method() != Method::GET)
+        .await
+    {
         Ok(session) => session,
         Err(response) => return response,
     };

@@ -67,6 +67,7 @@ async function api(path, data, headers = {}) {
       ? JSON.parse(body) : {error: body}
     const error = Error(failure.error || 'リクエストに失敗しました（' + response.status + '）')
     if (failure.retry_at) error.message += ' 次に送信できるのは ' + new Date(failure.retry_at * 1000).toLocaleString('ja-JP') + ' です。'
+    if (response.status === 429) error.retryAfter = Number(response.headers.get('Retry-After'))
     error.field = failure.field
     throw error
   }
@@ -1452,7 +1453,7 @@ function showRegistration(state) {
   notice.className = retrying ? 'ui-alert ui-state--warning' : ''
   notice.replaceChildren(...messages.map(text => el('div', '', text)))
   if (pending || retrying) {
-    syncTimer = setTimeout(async () => {
+    const check = async () => {
       try {
         const next = await api(base())
         if (state.revision !== revision) return
@@ -1462,9 +1463,12 @@ function showRegistration(state) {
         }
         showRegistration(next)
       } catch (error) {
+        if (state.revision !== revision) return
         feedback(notice, error.message, true)
+        if (error.retryAfter > 0) syncTimer = setTimeout(check, error.retryAfter * 1000)
       }
-    }, pending ? 1000 : 5000)
+    }
+    syncTimer = setTimeout(check, pending ? 1000 : 5000)
   }
 }
 

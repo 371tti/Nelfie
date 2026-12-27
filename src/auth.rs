@@ -56,6 +56,60 @@ struct Session {
     eligible: bool,
     token: Option<String>,
     expires: Instant,
+    guilds: Arc<tokio::sync::Mutex<Option<GuildCheck>>>,
+}
+
+enum GuildCheck {
+    Valid(Instant, Arc<[CurrentUserGuild]>),
+    Limited(Instant),
+}
+
+impl Session {
+    async fn guilds(
+        &self,
+        request: reqwest::RequestBuilder,
+        fresh: bool,
+    ) -> Api<Arc<[CurrentUserGuild]>> {
+        // Coalesce concurrent reads, including the dashboard's command-sync poll.
+        // Never fall back to stale permissions on a failed recheck.
+        let mut cached = self.guilds.lock().await;
+        let now = Instant::now();
+        match cached.as_ref() {
+            Some(GuildCheck::Valid(until, guilds)) if !fresh && *until > now => {
+                return Ok(guilds.clone());
+            }
+            Some(GuildCheck::Limited(until)) if *until > now => {
+                return Err(rate_limit((*until - now).as_secs_f64()));
+            }
+            _ => {}
+        }
+        *cached = None;
+        let token = self.token.as_deref().ok_or_else(unauthorized)?;
+        let result: Api<Vec<CurrentUserGuild>> = discord(request.bearer_auth(token)).await;
+        match result {
+            Ok(guilds) => {
+                let guilds: Arc<[_]> = guilds.into();
+                *cached = Some(GuildCheck::Valid(
+                    Instant::now() + Duration::from_secs(15),
+                    guilds.clone(),
+                ));
+                Ok(guilds)
+            }
+            Err(response) => {
+                if let Some(seconds) = response
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|s| s.parse().ok())
+                {
+                    *cached = Some(GuildCheck::Limited(
+                        Instant::now() + Duration::from_secs(seconds),
+                    ));
+                }
+                Err(response)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -91,15 +145,43 @@ fn upstream(_: reqwest::Error) -> Response {
     error(StatusCode::BAD_GATEWAY, "Discord に接続できませんでした。")
 }
 
+fn rate_limit(seconds: f64) -> Response {
+    let seconds = seconds.ceil().clamp(1., 86400.) as u64;
+    let mut response = error(
+        StatusCode::TOO_MANY_REQUESTS,
+        &format!(
+            "Discord の認証リクエストが混み合っています。{seconds} 秒後に再試行してください。"
+        ),
+    );
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, seconds.into());
+    response
+}
+
 async fn discord<T: serde::de::DeserializeOwned>(request: reqwest::RequestBuilder) -> Api<T> {
     let response = request.send().await.map_err(upstream)?;
     match response.status() {
         StatusCode::OK => response.json().await.map_err(upstream),
         StatusCode::UNAUTHORIZED | StatusCode::BAD_REQUEST => Err(unauthorized()),
-        StatusCode::TOO_MANY_REQUESTS => Err(error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Discord の利用上限に達しました。しばらく待ってから再試行してください。",
-        )),
+        StatusCode::TOO_MANY_REQUESTS => {
+            let delay = response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|d| d.is_finite());
+            let seconds = match delay {
+                Some(value) => value,
+                None => response
+                    .json::<serde_json::Value>()
+                    .await
+                    .ok()
+                    .and_then(|body| body["retry_after"].as_f64())
+                    .unwrap_or(5.0),
+            };
+            Err(rate_limit(seconds))
+        }
         _ => Err(error(
             StatusCode::BAD_GATEWAY,
             "Discord で認証を確認できませんでした。",
@@ -288,6 +370,7 @@ impl Auth {
                 eligible,
                 token,
                 expires: now + Duration::from_secs(age),
+                guilds: Default::default(),
             },
         );
         let mut response = (
@@ -311,20 +394,18 @@ impl Auth {
             && (guild.owner || guild.permissions.contains(Permissions::ADMINISTRATOR))
     }
 
-    async fn user_guilds(&self, token: &str) -> Api<Vec<Guild>> {
-        let guilds: Vec<CurrentUserGuild> = discord(
-            self.0
-                .client
-                .get(format!("{API}/users/@me/guilds?limit=200"))
-                .bearer_auth(token),
-        )
-        .await?;
+    async fn user_guilds(&self, session: &Session, fresh: bool) -> Api<Vec<Guild>> {
+        let request = self
+            .0
+            .client
+            .get(format!("{API}/users/@me/guilds?limit=200"));
+        let guilds = session.guilds(request, fresh).await?;
         Ok(guilds
-            .into_iter()
+            .iter()
             .filter(|g| self.manageable(g))
             .map(|g| Guild {
                 id: g.id.to_string(),
-                name: g.name,
+                name: g.name.clone(),
                 icon: g.icon.map(|v| v.to_string()),
             })
             .collect())
@@ -354,8 +435,7 @@ impl Auth {
         let session = self.session(headers)?;
         let guilds = match &self.0.login {
             Login::Discord { .. } if !session.user.admin => {
-                self.user_guilds(session.token.as_deref().ok_or_else(unauthorized)?)
-                    .await?
+                self.user_guilds(&session, false).await?
             }
             _ => self
                 .0
@@ -372,7 +452,12 @@ impl Auth {
         Ok((session, guilds))
     }
 
-    pub(crate) async fn authorize(&self, headers: &HeaderMap, guild: Option<u64>) -> Api<Identity> {
+    pub(crate) async fn authorize(
+        &self,
+        headers: &HeaderMap,
+        guild: Option<u64>,
+        fresh: bool,
+    ) -> Api<Identity> {
         let session = self.session(headers)?;
         let Some(id) = guild else {
             return Ok(session.user);
@@ -383,7 +468,7 @@ impl Auth {
         if session.user.admin
             || matches!(self.0.login, Login::Local { .. })
             || self
-                .user_guilds(session.token.as_deref().ok_or_else(unauthorized)?)
+                .user_guilds(&session, fresh)
                 .await?
                 .iter()
                 .any(|g| g.id == id.to_string())
@@ -628,7 +713,7 @@ mod tests {
             header::COOKIE,
             cookie.split(';').next().unwrap().parse().unwrap(),
         );
-        auth.authorize(&headers, Some(42)).await.unwrap();
+        auth.authorize(&headers, Some(42), false).await.unwrap();
         let response = me(State(auth.clone()), headers.clone()).await.unwrap();
         let bytes = axum::body::to_bytes(response.into_body(), 4096)
             .await
@@ -639,7 +724,7 @@ mod tests {
             json!([{"id":"42","name":"テスト","icon":"icon-hash"}])
         );
         assert_eq!(
-            auth.authorize(&headers, Some(43))
+            auth.authorize(&headers, Some(43), false)
                 .await
                 .unwrap_err()
                 .status(),
@@ -661,7 +746,10 @@ mod tests {
             204
         );
         assert_eq!(
-            auth.authorize(&headers, None).await.unwrap_err().status(),
+            auth.authorize(&headers, None, false)
+                .await
+                .unwrap_err()
+                .status(),
             401
         );
     }
@@ -747,16 +835,21 @@ mod tests {
         let other = login(2);
         let toggle =
             |h: HeaderMap, enabled| admin_mode(State(auth.clone()), h, Json(Mode { enabled }));
-        assert!(!auth.authorize(&allowed, None).await.unwrap().admin);
+        assert!(!auth.authorize(&allowed, None, false).await.unwrap().admin);
         assert_eq!(toggle(other.clone(), true).await.unwrap_err().status(), 403);
         toggle(allowed.clone(), true).await.unwrap();
         assert!(auth.identity(&allowed).await.unwrap().1.is_empty());
         for guild in [42, 43] {
             assert!(app.joined(guild, format!("server-{guild}"), None).unwrap());
-            assert!(auth.authorize(&allowed, Some(guild)).await.unwrap().admin);
+            assert!(
+                auth.authorize(&allowed, Some(guild), false)
+                    .await
+                    .unwrap()
+                    .admin
+            );
         }
         assert_eq!(
-            auth.authorize(&allowed, Some(44))
+            auth.authorize(&allowed, Some(44), false)
                 .await
                 .unwrap_err()
                 .status(),
@@ -773,16 +866,80 @@ mod tests {
         app.left(42);
         assert_eq!(auth.identity(&allowed).await.unwrap().1.len(), 1);
         assert_eq!(
-            auth.authorize(&allowed, Some(42))
+            auth.authorize(&allowed, Some(42), false)
                 .await
                 .unwrap_err()
                 .status(),
             403
         );
         assert!(app.view(42).is_err());
-        assert!(!auth.authorize(&other, None).await.unwrap().admin);
+        assert!(!auth.authorize(&other, None, false).await.unwrap().admin);
         toggle(allowed.clone(), false).await.unwrap();
-        assert!(!auth.authorize(&allowed, None).await.unwrap().admin);
+        assert!(!auth.authorize(&allowed, None, false).await.unwrap().admin);
+    }
+
+    #[tokio::test]
+    async fn guild_reads_share_checks_but_writes_refresh_and_rate_limits_fail_closed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::default());
+        let count = calls.clone();
+        let upstream = Router::new().route("/", get(move || {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match n {
+                    0 => Json(json!([{"id":"42","name":"guild","features":[],"owner":true,"permissions":"8"}])).into_response(),
+                    1 => Json(json!([])).into_response(),
+                    _ => (StatusCode::TOO_MANY_REQUESTS, Json(json!({"retry_after":7.5}))).into_response()
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let client = Client::new();
+        let session = Session {
+            token: Some("test".into()),
+            eligible: false,
+            expires: Instant::now() + Duration::from_secs(60),
+            guilds: Default::default(),
+            user: Identity {
+                actor: "test".into(),
+                admin: false,
+                profile: Profile {
+                    id: "1".into(),
+                    name: "a".into(),
+                    avatar: None,
+                },
+            },
+        };
+        let second = session.clone();
+        let (a, b) = tokio::join!(
+            session.guilds(client.get(&url), false),
+            second.guilds(client.get(&url), false)
+        );
+        assert_eq!(a.unwrap().len(), 1);
+        assert_eq!(b.unwrap().len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(
+            session
+                .guilds(client.get(&url), true)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            session
+                .guilds(client.get(&url), false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        for fresh in [true, false, true] {
+            let response = session.guilds(client.get(&url), fresh).await.unwrap_err();
+            assert_eq!(response.status(), 429);
+            assert_eq!(response.headers()[header::RETRY_AFTER], "8");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

@@ -160,7 +160,7 @@ NELFIE_ADMIN_IDS="111111111111111111,222222222222222222" nelfie-bot --guild 101,
 | `DISCORD_CLIENT_SECRET` | OAuth2 コードの交換 |
 | `DISCORD_REDIRECT_URI` | 登録したコールバック URL。パスは `/auth/callback` に固定 |
 
-管理画面で Discord ログインを使う場合は、OAuth2 の 3 変数をすべて設定します。例は `https://nelfie.371tti.net/auth/callback` です。ローカル開発ではループバック上の HTTP も使えます。ログインには `identify` と `guilds` を要求し、通常モードの Guild 管理 API ではリクエストごとに対象 Guild の所有権を再確認します。セッションは最大 1 時間です。
+管理画面で Discord ログインを使う場合は、OAuth2 の 3 変数をすべて設定します。例は `https://nelfie.371tti.net/auth/callback` です。ローカル開発ではループバック上の HTTP も使えます。ログインには `identify` と `guilds` を要求し、通常モードでの閲覧時はセッションごとに Discord の権限情報を最大 15 秒間共有します。Guild の設定変更やプラグインの実行など POST 時には最新の権限を取得します。Discord の制限中は指定された時間だけ問い合わせを止め、古い権限での操作を拒否します。セッションは最大 1 時間です。
 
 Discord に接続する場合は対象 Guild にアプリを導入し、`guilds` にその ID を設定します。以下のコマンド例で `--guild "$GUILD_ID"` を使う場合は、シェル変数 `GUILD_ID` に実際の ID を設定します。
 
