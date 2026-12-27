@@ -2,33 +2,29 @@
 
 Nelfie v0.3.0 は Rust SDK と WIT の 0.7.0 を使います。プラグインの ID とバージョンは Cargo、コマンドと API は Rust、管理画面に出す設定は `config.yaml` で定義します。
 
-## 最初のプラグインを試す
+## fork から最初のプラグインを作る
 
-Rust stable と Git を用意します。以下の例では `Nelfie` と同じ階層に `greeting-demo` を作ります。手元で試す間は Discord のアカウントも Bot トークンも不要です。
+Git と Rust stable を用意します。[Nelfie を fork](https://github.com/371tti/Nelfie/fork) するときは `v0.3.0` ブランチも含めます。以下の `YOUR_ACCOUNT` を自分の GitHub ユーザー名に置き換えてください。
 
 ```sh
-git clone --branch v0.3.0 https://github.com/371tti/Nelfie.git
+git clone --branch v0.3.0 https://github.com/YOUR_ACCOUNT/Nelfie.git
 cd Nelfie
 rustup target add wasm32-unknown-unknown
-cargo build --locked --bin nelfie
-export PATH="$PWD/target/debug:$PATH"
-nelfie new ../greeting-demo
-cd ../greeting-demo
-nelfie run /hello name:そら
+cargo plugin new plugins/my-hello
+cd plugins/my-hello
+cargo plugin run /hello name:そら
 ```
 
-「こんにちは、そらさん！」が返れば準備完了です。`nelfie new` が作る `Cargo.toml` は開発中の SDK を絶対パスで参照します。別の環境でもビルドできるよう、ソースを公開する際は、その依存を次のように変更できます。
+「こんにちは、そらさん！」と返ります。`src/lib.rs` の挨拶を書き換え、最後のコマンドを再実行してください。初回は開発 CLI と依存ライブラリもビルドします。Discord、Bot Server、レジストリの起動は不要です。
 
-```toml
-[dependencies]
-nelfie-sdk = { git = "https://github.com/371tti/Nelfie.git", branch = "v0.3.0" }
-```
-
-リリースごとに使う SDK を固定するには `branch` の代わりに `rev` にコミット ID を指定します。`[lib]` の `crate-type = ["cdylib"]` は残してください。
+- `cargo plugin` はリポジトリの [Cargo エイリアス](../.cargo/config.toml) です。開発 CLI を PATH に登録せずに利用できます。
+- `plugins/my-hello` は Cargo ワークスペースに自動で含まれ、SDK の参照は `../../crates/sdk` です。変更した `Cargo.lock` も一緒にコミットしてください。
+- 公開時の ID は `Cargo.toml` の `name` です。例の `my-hello` は自分用の未登録 ID に変えてください。作成先の名前は英小文字、数字、ハイフン、アンダースコアで指定します。
+- 既存のサンプルを試すだけなら、ルートで `cargo plugin run --project plugins/hello /hello name:そら` を実行できます。
 
 ## 設定とコマンドを追加する
 
-プラグイン直下に `config.yaml` を作ります。説明と制約は対象のキーの直前に書きます。
+引き続き `plugins/my-hello` で作業します。`config.yaml` を作ります。説明と制約は対象のキーの直前に書きます。
 
 ```yaml
 # @description 最初に付ける挨拶
@@ -59,22 +55,22 @@ mod commands {
 ```
 
 ```sh
-nelfie run /hello say name:そら polite:false --set greeting:おはよう
-nelfie build
-nelfie inspect dist/greeting-demo-0.1.0.zip
-nelfie run --package dist/greeting-demo-0.1.0.zip /hello say name:そら
+cargo plugin run /hello say name:そら polite:false --set greeting:おはよう
+cargo plugin build
+cargo plugin inspect dist/my-hello-0.1.0.zip
+cargo plugin run --package dist/my-hello-0.1.0.zip /hello say name:そら
 ```
 
 最初は「おはよう、そら！」、最後は「こんにちは、そらさん！」です。`inspect` で ID・バージョン・権限・API・設定が想定どおりか確認してください。ZIP には `manifest.json` と `plugin.wasm`、設定があれば `config.yaml` が入ります。手でマニフェストを書き換えると Wasm 内の定義と一致せず、導入が拒否されます。
 
-管理画面も試す場合は `nelfie serve --guild 101 --allow-local` を起動します。ターミナルに表示された専用 URL でログインし、**Guild 管理 → ZIP から導入 → 管理** と進みます。有効化してコマンドを実行し、設定の保存後にもう一度試してください。ローカルの ZIP 導入とレジストリへの公開は別の操作です。
+管理画面も試す場合は、別の端末でリポジトリのルートから `cargo bot --config config/dev.toml --data data/dev --allow-local` を実行します。ターミナルに表示された専用 URL でログインし、**Guild 管理 → ZIP から導入 → 管理** と進みます。有効化してコマンドを実行し、設定の保存後にもう一度試してください。ローカルの ZIP 導入とレジストリへの公開は別の操作です。
 
 ## 目的別リファレンス
 
 | やりたいこと | 使う API | 動作例 |
 |---|---|---|
 | 複数のコマンドを登録する | `#[command]`、`path = "ルート グループ サブコマンド"` | [Quiz](../plugins/quiz/src/lib.rs) |
-| 数値・文字数を制限する | `min`、`max`、`min_length`、`max_length` | [引数と補完](../README.md#プラグインを書く) |
+| 数値・文字数を制限する | `min`、`max`、`min_length`、`max_length` | [引数と補完](#引数と補完) |
 | リアルタイムに候補を返す | `#[arg("説明", autocomplete = 関数名)]` | [話者・スタイル・辞書](../plugins/voice-channel/src/lib.rs) |
 | ボタンで次の処理を呼ぶ | `Message::new`、`Button::new`、`#[button]`、`ctx.state()` | [回答フォーム](../plugins/quiz/src/lib.rs) |
 | 設定を読む | `ctx.setting("key")?`。ネストした項目は `questions.0.prompt` の形式 | [設定の定義](../plugins/quiz/config.yaml) |
@@ -99,6 +95,95 @@ nelfie run --package dist/greeting-demo-0.1.0.zip /hello say name:そら
 保存には [WIT の応答型](../crates/sdk/wit/plugin.wit) を使います。イベントやボタンは新しい呼び出しです。本人専用のボタンには有効期限を設定し、全員用にする場合だけ `.everyone()` を付けます。ボタンの状態に秘密情報を入れないでください。
 
 `@secret` の初期値は空文字にします。Core が保持する Secret はゲストの `ctx.setting()` に渡りません。外部への送信、チャンネル保存、VC などは [権限](permissions.md) が必要です。CLI の `run` ではホストに接続する処理を確認できないので、必要な提供元を導入したテスト Guild を使ってください。[実行上限とファイルの扱い](plugin-resources.md)も参照してください。
+
+### 引数と補完
+
+同じモジュールの複数の関数に `#[command]` を付けられます。引数には `String`、`i64`、`f64`、`bool` とそれぞれの `Option<T>` を使えます。Discord の選択欄は SDK の `UserId`、`RoleId`、`ChannelId`、`MentionableId`、`AttachmentId` で宣言します。プラグインには選択された ID が渡ります。通常の戻り値は `String` または `Result<String, String>` です。
+
+| 引数の指定例 | Discord での動作 |
+|---|---|
+| `#[arg("話速", min = 0.5, max = 2.0)]` | 数値の範囲を制限 |
+| `#[arg("題名", min_length = 1, max_length = 80)]` | 文字数を制限 |
+| `#[arg("形式", choices("PNG" = "png", "PDF" = "pdf"))]` | 固定の候補から選択 |
+| `#[arg("スタイル", autocomplete = styles)]` | 入力中に候補を更新 |
+
+補完関数は `fn styles(ctx: &Context, partial: &str, args: &[(String, String)]) -> Result<Vec<(String, String)>, String>` の形で、表示名と値の組を最大 25 件返します。[読み上げの例](../plugins/voice-channel/src/lib.rs)では、先に選択した話者を `args` から取り出し、入力中の文字列 `partial` でスタイルを絞り込みます。固定候補と補完はどちらか一方を指定します。補完では候補以外の値も入力できるため、実行時に話者とスタイルの組み合わせを確認します。
+
+`#[command(path = "quiz list")]` は `/quiz list`、`#[command(path = "quiz play answer")]` は `/quiz play answer` を登録します。関数名は自由です。共有するルートは Discord で1件にまとめ、導入時の改名は配下のすべての操作に適用します。単独の `/quiz` と `/quiz list` の併用や、同じ階層での名前の衝突はビルド時にエラーになります。
+
+### プラグイン間 API
+
+`#[provide]` で操作を公開できます。コマンドと同じ処理を公開する場合は `#[command(api = "typst/document@1.render", output = "file", discoverable)]` のように指定します。必須の接続先と、実行時に選べる任意 API のどちらも同じ `ctx.call()` で呼び出せます。[API の宣言と利用例](plugin-api.md)と [Chat のツールとして許可する手順](tools.md)を参照してください。
+
+メンションの処理中に入力中表示を出すには `#[command(typing, uses = "discord.mentions")]` を指定します。
+
+### 設定フォーム
+
+プラグイン直下に [config.yaml](../plugins/hello/config.yaml) を置きます。ブロック形式のマップと固定長リストを扱い、入れ子のキーは `services.0.name` のように参照します。キーの直前に説明や制約を書きます。
+
+```yaml
+# @description 挨拶の言葉
+# @required
+# @pattern ^.{1,40}$
+greeting: "こんにちは"
+
+# @description 上限回数
+# @min 1
+# @max 20
+limit: 3
+
+# @description API キー
+# @secret
+api_key: ""
+```
+
+整数と小数は既定値の型で区別します。正規表現は Rust の `regex` で照合します。通常設定は `ctx: &nelfie_sdk::Context` を受け取って `ctx.setting("greeting")?` で読み取れます。必須設定が不足していると有効化できません。保存時に対象プラグインの旧実行を失効させ、次の呼び出しから新設定を使います。
+
+Secret の既定値は空文字です。保存後は設定済みかどうかだけが画面に返り、空欄のまま保存すれば値を保持します。Secret は Core が暗号化して保存し、Wasm には渡しません。任意の外部 HTTP 認証への利用は未実装です。
+
+### ボタンとフォームを書く
+
+`#[nelfie_sdk::plugin]` のモジュールに操作を定義します。関数名から `actions` の定数が生成されます。
+
+```rust
+use nelfie_sdk::{Button, Context, Message};
+
+/// アンケートを表示します。
+#[command]
+fn survey() -> Message {
+    Message::new("今日の感想を教えてください。")
+        .button(Button::new("回答する", actions::answer, 300).state("今日"))
+        .button(Button::new("説明", actions::help, 300))
+}
+
+#[button(id = "survey.help.v1")]
+fn help() -> String {
+    "回答は一言でどうぞ。".into()
+}
+
+#[form(title = "アンケート")]
+fn answer(ctx: &Context, #[arg("感想")] text: String) -> String {
+    format!("{}の回答を受け取りました。{}文字です。", ctx.state(), text.chars().count())
+}
+```
+
+- ボタンは既定で本人専用です。`.everyone()` を付けると同じ Guild の他の人も押せます。開いたフォームを送信できるのは開いた本人だけで、1 回限りです。Discord ではボタン操作と送信の結果を本人にのみ表示します。
+- 最後の引数は必須の有効秒数です。Bot 再起動や設定保存後も元の期限までボタンを使えます。更新時は両方のバージョンで同じ `id` と種類を指定した操作が残ります。無効化・削除すると失効します。開いたフォームは設定保存・更新時に失効します。
+- フォームには `String` または `Option<String>` を 1〜5 個指定します。1 応答のボタンは最大 5 個、各 `.state()` は 1024 バイトまでです。状態は Core が保存するため、Secret を入れないでください。ボタンと未送信のフォームを合わせて 1 導入あたり最大 1024 件です。
+- SDK の宣言に応じて `discord.buttons` と `discord.forms` の許可が必要になります。セルフホストでも使用できます。公式ホストではパッケージの審査も必要です。
+
+## プラグインを別のリポジトリに移す
+
+独立したリポジトリに移す場合は `Cargo.toml` の SDK 依存を Git 参照に変更します。`[lib]` の `crate-type = ["cdylib"]` は残してください。
+
+```toml
+[dependencies]
+nelfie-sdk = { git = "https://github.com/371tti/Nelfie.git", branch = "v0.3.0" }
+```
+
+SDK を固定する場合は `branch` を `rev` に変更してコミット ID を指定します。
+
+外部ディレクトリで CLI を使うには、Nelfie のルートで `cargo build --locked --bin nelfie` を実行し、`target/debug` を PATH に追加してから、`cargo plugin` の代わりに `nelfie` を使います。ワークスペース外で `nelfie new` を使う場合はローカル SDK への絶対パスが生成されます。
 
 ## 公開と更新
 

@@ -1,24 +1,74 @@
 # サーバーの起動と管理
 
-[ビルドとローカル動作確認](../README.md)を済ませてから、各サービスを別々のプロセスで起動します。例はすべてリポジトリのルートを作業ディレクトリとし、`nelfie` に PATH が通っている前提です。環境変数はプロセスごとに必要なものだけを渡します。バイナリは `.env` を自動で読み込みません。
+| 実行ファイル | 設定ファイル | 既定の待受 | 役割 |
+|---|---|---|---|
+| `nelfie-bot` | [config/bot.toml](../config/bot.example.toml) | `127.0.0.1:8080` | Discord 接続、Web UI、Guild ごとのプラグイン実行 |
+| `nelfie-registry` | [config/registry.toml](../config/registry.example.toml) | `127.0.0.1:8081` | パッケージ公開・配布、評価、審査、通報 |
+| `nelfie-official` | [config/official.toml](../config/official.example.toml) | `127.0.0.1:8082` | 公式運営用の音声合成・描画 API の認証と中継 |
 
-| コマンド | 待受の既定値 | 役割 |
-|---|---|---|
-| `nelfie registry` | `127.0.0.1:8081` | 公開者の認証、バージョンごとの ZIP の検証、保管、一覧、配布 |
-| `nelfie serve` | `127.0.0.1:8080` | Web UI、認証、Guild 別の導入と実行、任意の Discord 接続 |
-| `nelfie official` | `127.0.0.1:8082` | 公式運営用の音声合成、文書生成、数式描画の認証と中継 |
+それぞれ独立して起動・停止できます。自分の Bot で既存のレジストリを使う場合は **`nelfie-bot` だけ**を配置し、`registry` に接続先を指定してください。レジストリを設定せずにローカル ZIP を試す方法は [ローカルで試す](local.md) にあります。
+
+## Core を起動する
+
+[GitHub Actions の Core Bot Server](https://github.com/371tti/Nelfie/actions/workflows/core.yml) から成功した実行の `nelfie-bot-linux-x86_64` をダウンロードします。ZIP を展開し、含まれる tar.gz のあるディレクトリで実行します。Linux x86-64 向けです。
+
+```sh
+mkdir nelfie
+tar -xzf nelfie-bot-linux-x86_64.tar.gz -C nelfie
+cd nelfie
+./nelfie-bot --init
+./nelfie-bot --allow-local
+```
+
+ターミナルに出た専用ログイン URL を開きます。この URL は他の人に共有しないでください。初期状態はローカル Guild 101 で、Discord に接続しません。Discord を使う場合は [接続手順](#discord-接続と認証) を確認し、実際の Guild ID を設定してください。
+
+配布物には実行ファイルと `web/` が含まれます。別の場所から起動する場合は `web_dir` か `--web-dir` に公開ファイルのディレクトリを指定してください。設定、トークン、保存データをこのディレクトリに置かないでください。
+
+## ソースからビルドする
+
+Rust stable を使い、リポジトリのルートで必要なコマンドを選びます。
+
+```sh
+cargo build --locked --release -p nelfie --bin nelfie-bot
+cargo build --locked --release -p nelfie --bin nelfie-registry
+cargo build --locked --release -p nelfie --bin nelfie-official
+cargo build --locked --release -p nelfie --bin nelfie
+export PATH="$PWD/target/release:$PATH"
+```
+
+`nelfie` は [プラグイン開発・公開用 CLI](sdk.md) です。以降の例は実行するコマンドに PATH が通っている前提です。Rust の Wasm ターゲットが必要なのはプラグインのビルド時です。
+
+### 以前の CLI から移行する場合
+
+以前の `nelfie serve` は `nelfie-bot`、`nelfie registry` は `nelfie-registry`、`nelfie official` は `nelfie-official` に変わりました。起動スクリプトとサービス定義を更新してください。
+
+## 設定ファイル
+
+通常起動時にファイルがなければ英語コメント付きの TOML を生成し、その設定を読みます。`--init` はファイルの生成と読み込みを行い、サーバーを起動せずに終了します。既存ファイルは書き換えません。
+
+```sh
+nelfie-bot --init
+nelfie-registry --init
+nelfie-official --init
+nelfie-bot --config config/test-bot.toml --init
+```
+
+- `--config` で別のファイルを指定できます。相対パスの基準はプロセスを起動した作業ディレクトリです。
+- 起動時のオプションを優先します。例として `--guild 101,202` は `guilds` を置き換えます。`--allow-local` と `--voice` は指定すると有効になります。ファイルを編集した場合は対象のサーバーを再起動します。
+- `discord` は `"off"`、`"test"`、`"live"` から選びます。`--discord-test` は `"test"`、`--discord` は `"live"` と同じです。公式ホストでは `registry`、`official_api`、`approvals` を指定し、`allow_local = false` にします。
+- 環境変数は各プロセスに必要なものだけを渡してください。トークンは設定ファイルに書きません。バイナリは `.env` を自動で読み込みません。不明なキーや型の誤りがある場合は読み込み時に停止します。
 
 待受は `--addr` で変更できます。各サービスは HTTP で待ち受けます。外部公開時は HTTPS を終端するリバースプロキシを前段に置き、各サービスのポートを直接公開しないでください。認証 URL とトークンをアクセスログに残さないようにします。
 
 ## パッケージレジストリ
 
-ローカルで試すには、公開用のトークンを生成してレジストリを起動します。同じシェルで次を実行します。
+ローカルで試すには、`rustup target add wasm32-unknown-unknown` でビルドの準備を済ませ、公開用のトークンを生成してレジストリを起動します。同じシェルで次を実行します。
 
 ```sh
 nelfie build plugins/hello
 token=$(openssl rand -hex 32)
 export NELFIE_REGISTRY_BOT_TOKEN=$(openssl rand -hex 32)
-NELFIE_REGISTRY_PUBLISHERS=$(printf '{"example":"%s"}' "$token") nelfie registry &
+NELFIE_REGISTRY_PUBLISHERS=$(printf '{"example":"%s"}' "$token") nelfie-registry &
 registry_pid=$!
 ```
 
@@ -27,7 +77,7 @@ registry_pid=$!
 ```sh
 NELFIE_PUBLISH_TOKEN="$token" nelfie publish plugins/hello/dist/hello-0.1.0.zip --registry http://127.0.0.1:8081 --github https://github.com/371tti/Nelfie
 unset token
-nelfie serve --guild 101,202 --registry http://127.0.0.1:8081 --data data/registry-demo
+nelfie-bot --guild 101,202 --registry http://127.0.0.1:8081 --data data/registry-demo
 ```
 
 新規公開したプラグインは「未審査も表示」を選んで探します。「パッケージレジストリ」からプラグインを選んで導入し、「Guild 管理」で有効化します。終了時は Bot Server を Ctrl+C で止め、同じシェルで `kill "$registry_pid"` を実行します。
@@ -36,7 +86,7 @@ nelfie serve --guild 101,202 --registry http://127.0.0.1:8081 --data data/regist
 
 「すべての API」から、提供する API 名や、利用側のプラグインが必要とする条件で絞り込めます。パッケージの詳細で「条件を満たすプラグインを探す」を選ぶと、同じ Guild のまま、その必須 API の検索結果に移ります。互換実装も含め、すべての操作と戻り値の型、指定された提供元 ID とバージョン条件を照合します。Bot の制限で利用できないものや、既存の依存関係が循環するものは除外します。提供元を導入して有効にしたら、利用側のプラグインで選択してください。
 
-導入済みのプラグインで「管理」を選ぶと、`/guilds/<ID>/plugins/<プラグイン ID>` で設定の編集、有効化、コマンドのテストができます。プラグイン管理中に Guild を切り替えると、移動先の導入済み一覧に戻ります。[クイズの動作確認手順](../README.md#複数の設定とサブコマンドを試す)も参照してください。
+導入済みのプラグインで「管理」を選ぶと、`/guilds/<ID>/plugins/<プラグイン ID>` で設定の編集、有効化、コマンドのテストができます。プラグイン管理中に Guild を切り替えると、移動先の導入済み一覧に戻ります。[クイズの動作確認手順](local.md#クイズで設定と対話を試す)も参照してください。
 
 - `NELFIE_REGISTRY_PUBLISHERS` は公開者 ID からトークンへの JSON オブジェクトです。CLI の公開者は運営者が登録します。Web 公開は別の認証経路を使います。
 - トークンは 32 文字以上の可視 ASCII を使います。公開者 ID とトークンはそれぞれ一意にしてください。継続運用ではトークンを安全に保管し、公開者 ID を別の人に再割り当てしないでください。
@@ -57,19 +107,25 @@ nelfie serve --guild 101,202 --registry http://127.0.0.1:8081 --data data/regist
 
 ### 管理者モード
 
-ローカル管理者、接続中の Discord アプリの所有者（チーム所有ならチームの所有者）、および `NELFIE_ADMIN_IDS` にカンマ区切りで列挙した Discord ユーザー ID が対象です。追加ユーザーの指定は Bot Server 起動時に読みます。値に Discord の表示名や Guild ID は使えません。
+ローカル管理者、接続中の Discord アプリの所有者（チーム所有ならチームの所有者）、および `config/bot.toml` の `admin_ids` か環境変数 `NELFIE_ADMIN_IDS` に列挙した Discord ユーザー ID が対象です。追加ユーザーの指定は Bot Server 起動時に読みます。両方のリストを合わせて使います。Discord の表示名や Guild ID は使えません。
 
-```sh
-NELFIE_ADMIN_IDS="111111111111111111,222222222222222222" nelfie serve --guild 101,202 --registry http://127.0.0.1:8081
+```toml
+admin_ids = [111111111111111111, 222222222222222222]
 ```
 
-通常の Discord ログインでは所有 Guild だけを管理できます。所有 Guild がないユーザーもレジストリを利用できます。「管理者モード」をオンにしたセッションでは、Bot の `--guild` で指定したすべての Guild の設定・権限・導入状態を変更できます。登録済み Secret の平文は表示しません。モードはセッション単位で、ログイン時はオフです。
+環境変数ではカンマで区切ります。
+
+```sh
+NELFIE_ADMIN_IDS="111111111111111111,222222222222222222" nelfie-bot --guild 101,202 --registry http://127.0.0.1:8081
+```
+
+通常の Discord ログインでは所有 Guild だけを管理できます。所有 Guild がないユーザーもレジストリを利用できます。「管理者モード」をオンにしたセッションでは、Bot の `guilds` または `--guild` で指定したすべての Guild の設定・権限・導入状態を変更できます。登録済み Secret の平文は表示しません。モードはセッション単位で、ログイン時はオフです。
 
 連携トークンがあると「審査・通報」に審査待ち・通報・審査済み・却下の一覧が表示されます。バージョン単位で承認・却下・再審査を選択できます。却下した配布物は新規ダウンロードできません。通報は対象のバージョン、理由、時刻、通報者 ID を確認し、必要な審査を行ったあと「対応済みにする」で閉じます。対応済みの記録は保存され、審査状態は独立しています。
 
 ## Bot Server
 
-`--guild` で管理する Guild を明示します。複数の ID をカンマ区切りにするか、オプションを繰り返します。ZIP の直接導入はセルフホストの `--allow-local` 指定時だけ有効です。
+`guilds = [101, 202]` または `--guild 101,202` で管理する Guild を指定します。ZIP の直接導入はセルフホストで `allow_local = true` または `--allow-local` を指定すると有効です。
 
 ### Discord 接続と認証
 
@@ -82,7 +138,7 @@ NELFIE_ADMIN_IDS="111111111111111111,222222222222222222" nelfie serve --guild 10
 
 管理画面で Discord ログインを使う場合は、OAuth2 の 3 変数をすべて設定します。例は `https://bot.example.org/auth/callback` です。ローカル開発ではループバック上の HTTP も使えます。ログインには `identify` と `guilds` を要求し、通常モードの Guild 管理 API ではリクエストごとに対象 Guild の所有権を再確認します。セッションは最大 1 時間です。
 
-Discord に接続する場合は対象 Guild にアプリを導入し、環境変数 `GUILD_ID` に実際の ID を設定します。接続方式は起動時に選びます。
+Discord に接続する場合は対象 Guild にアプリを導入し、`guilds` にその ID を設定します。以下のコマンド例で `--guild "$GUILD_ID"` を使う場合は、シェル変数 `GUILD_ID` に実際の ID を設定します。
 
 **どちらの接続方式でも専用の Discord アプリを使ってください。** このアプリのグローバル登録と、起動時に指定した Guild の登録をそれぞれ一括置換します。以前のバージョンや別のプロセスが作ったコマンドも対象です。ほかの Guild の個別登録と、別アプリの登録には触れません。同じアプリを複数のプロセスから更新しないでください。
 
@@ -98,13 +154,13 @@ Discord に接続する場合は対象 Guild にアプリを導入し、環境�
 `--discord-test` ではプラグインのスラッシュコマンドも本人だけに応答し、Ctrl+C で終了するときにグローバルと指定 Guild の登録を空にします。
 
 ```sh
-nelfie serve --guild "$GUILD_ID" --registry https://registry.example.org --discord-test
+nelfie-bot --guild "$GUILD_ID" --registry https://registry.example.org --discord-test
 ```
 
 `--discord` では終了時も登録を残します。両方とも省略すると Web UI のみで動作し、Discord の登録を変更しません。
 
 ```sh
-nelfie serve --guild "$GUILD_ID" --registry https://registry.example.org --discord
+nelfie-bot --guild "$GUILD_ID" --registry https://registry.example.org --discord
 ```
 
 Web UI はビルドしたリポジトリの `web/` を配信するため、バイナリ単体の移動には対応していません。
@@ -142,12 +198,12 @@ python3 -B services/render_server.py typst
 python3 -B services/render_server.py tex
 ```
 
-別の端末で上記の `NELFIE_OFFICIAL_TOKEN` を設定し、公式 API を起動します。利用する処理サーバーの URL だけを指定します。少なくとも 1 つ必要です。
+別の端末で上記の `NELFIE_OFFICIAL_TOKEN` を設定し、公式 API を起動します。利用する処理サーバーの URL は少なくとも 1 つ必要です。`config/official.toml` の `voicevox_url`、`typst_url`、`tex_url` のうち、使う行のコメントを外します。接続先と各処理の制限は環境変数で上書きできます。
 
 ```sh
 VOICEVOX_URL=http://127.0.0.1:50021 NELFIE_VOICE_CONCURRENCY=2 \
 TYPST_URL=http://127.0.0.1:50022 TEX_URL=http://127.0.0.1:50023 \
-nelfie official
+nelfie-official
 ```
 
 Bot Server は起動時に `GET /v1/operations` で提供中の操作を取得します。実行時は `POST /v1/call/{操作ID}` に JSON を送り、Bot Server が確定した Guild とプラグイン ID を `X-Nelfie-Guild` と `X-Nelfie-Plugin` に設定します。両経路とも Bearer 認証が必要です。
@@ -181,7 +237,7 @@ Bot Server は起動時に `GET /v1/operations` で提供中の操作を取得�
 ```
 
 ```sh
-nelfie serve --guild "$GUILD_ID" --registry https://registry.example.org \
+nelfie-bot --guild "$GUILD_ID" --registry https://registry.example.org \
   --official-api http://127.0.0.1:8082 --approvals data/approvals.json --discord
 ```
 
@@ -194,7 +250,7 @@ Guild 管理者は導入・更新時に各操作を許可します。未提供�
 Discord Developer Portal の Bot 設定で [Message Content Intent](https://docs.discord.com/developers/events/gateway#privileged-intents) を有効にします。Bot に対象チャンネルの閲覧と VC の接続・発言を許可してください。上記の公式 API とレジストリに接続する例です。
 
 ```sh
-nelfie serve --guild "$GUILD_ID" --registry https://registry.example.org \
+nelfie-bot --guild "$GUILD_ID" --registry https://registry.example.org \
   --official-api http://127.0.0.1:8082 --approvals data/approvals.json \
   --discord-test --voice
 ```
