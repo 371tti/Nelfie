@@ -1,5 +1,6 @@
 mod calls;
 mod dependencies;
+mod detection;
 mod records;
 mod responses;
 mod turn;
@@ -366,6 +367,7 @@ struct Core {
     images: turn::Images,
     responses: responses::Responses,
     voice: std::sync::OnceLock<voice::Hub>,
+    message_content: std::sync::OnceLock<bool>,
 }
 
 #[derive(Clone)]
@@ -404,6 +406,7 @@ impl App {
             images: Default::default(),
             responses: responses::Responses::new()?,
             voice: Default::default(),
+            message_content: Default::default(),
             storage: Storage::open(data)?,
             guilds: Default::default(),
             packages: Default::default(),
@@ -767,6 +770,7 @@ impl App {
                 Change::Disable => {
                     plugin.saved.enabled = false;
                     plugin.saved.pending.clear();
+                    plugin.saved.records.clear_watches();
                 }
                 Change::Enable => {
                     plugin.check_host(&self.0.host)?;
@@ -1096,6 +1100,7 @@ impl App {
             Output::Ignore
             | Output::Playback(_)
             | Output::Choices(_)
+            | Output::Watch(..)
             | Output::Mentions(..)
             | Output::Preference(..)
             | Output::SaveChannel(..)

@@ -123,6 +123,15 @@ cargo plugin run --package dist/my-hello-0.1.0.zip /hello say name:そら
 - API が返した `ApiOutput::Attachment(file)` は `ctx.image_ref(&file)?` で同じ会話内の画像参照にできます。プレビューできない場合は `None` です。Discord へ送る先頭の添付には `ctx.caption(&file, "完成した図です")?` で本文を付けられます。
 - `uses = "discord.progress"` を宣言すると `ctx.progress("図を作成しています…")?` で処理中の返信を更新できます。最大 4 回、各 200 文字です。公開範囲は変わりません。進捗の送信が追いつかない場合は最終結果を優先します。
 
+### チャンネルの新着本文を受け取る
+
+[川柳](../plugins/senryu/src/lib.rs)と[回文](../plugins/kaibun/src/lib.rs)は、引数なしのコマンドに `uses = "discord.messages.watch"` を指定しています。Message Content Intent が有効な Bot で、チャンネルまたはサーバーを管理できる人が開始できます。
+
+- `ctx.watch_messages(Some(true))?` で、実行中のコマンドをこのチャンネルでの受け取り先にします。プラグインごとに1チャンネル1コマンドです。設定変更はコマンドが正常にテキストを返した時点で確定します。`ctx.notice(...)` で見出しを付けられます。
+- 以後の新着本文は同じコマンドの `ctx.message` に入ります。反応しない場合は `CommandResponse::Ignore` を返します。返信はボタンなしのテキストか埋め込みを1件だけ返せます。返信後15秒間は同じチャンネルからこのプラグインへの通知を休止します。
+- 同じ権限のコマンドから `ctx.watch_messages(None)?` で現在の状態を取得し、`ctx.watch_messages(Some(false))?` で停止します。プラグインの無効化・更新でも停止します。
+- メンション購読や VC の開始には別のコマンドを使ってください。チャンネルの履歴や添付は渡りません。本文の検知に伴う保存や外部 API の利用には、それぞれ該当する権限が必要です。
+
 ### 設定フォーム
 
 プラグイン直下に [config.yaml](../plugins/hello/config.yaml) を置きます。ブロック形式のマップと固定長リストを扱い、入れ子のキーは `services.0.name` のように参照します。キーの直前に説明や制約を書きます。

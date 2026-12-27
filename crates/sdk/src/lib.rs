@@ -168,13 +168,19 @@ pub struct Context {
     pub channel: Option<String>,
     pub can_manage: bool,
     pub mentions_enabled: bool,
-    /// Text delivered by a voice session or an explicit mention subscription.
+    /// Text delivered by a voice session, a mention subscription or a channel watch.
     pub message: Option<String>,
     pub initial_response_ms: Option<u64>,
     settings: Vec<(String, String)>,
 }
 
 impl Context {
+    /// Requires discord.messages.watch. None queries, Some toggles the current
+    /// channel for a manager. The enabling command also handles incoming text.
+    pub fn watch_messages(&self, enabled: Option<bool>) -> Result<bool, String> {
+        interactions::watch_messages(enabled)
+    }
+
     /// Add a single small line below a Discord reply. Does not enter saved history.
     pub fn subtext(&self, text: &str) -> Result<(), String> {
         interactions::present(&interactions::Presentation::Subtext(text.into()))

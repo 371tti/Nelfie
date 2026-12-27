@@ -1,0 +1,12 @@
+[package]
+name = "kaibun"
+version = "0.1.0"
+edition = "2024"
+description = "上から読んでも下から読んでも同じ言葉を、漢字の読みまで調べて見つけます。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+nelfie-kotoba = { path = "../../crates/kotoba" }

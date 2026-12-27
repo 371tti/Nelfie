@@ -330,6 +330,7 @@ const operations = new Map([
   ['discord.messages.read', {title: '投稿の読み取り', description: 'VC 接続中に呼び出し元チャンネルの投稿本文を受け取る'}],
   ['storage.personal', {label: 'データ保存', title: '個人の会話データ', description: '本人とチャンネルごとに個人の会話データを読み書きする'}],
   ['storage.channel', {label: 'データ保存', title: 'チャンネルの共有データ', description: '実行したチャンネルの共有データを読み書きする'}],
+  ['discord.messages.watch', {label: '通常の投稿', title: 'チャンネルの投稿検知', description: '管理者が開始したチャンネルで、メンションのない投稿も含めて新着本文を受け取り、元の投稿に返信できる'}],
   ['discord.mentions', {label: 'メンション・返信', title: 'メンションと返信への応答', description: '有効にしたチャンネルで Bot へのメンションと Bot 宛ての返信を受け取る'}],
   ['discord.actor', {label: '操作ユーザー', title: '操作したユーザーの ID', description: 'コマンドやボタン、フォームを操作した本人の Discord ユーザー ID を取得する'}],
   ['discord.context', {label: '発言者・画像', title: '発言者、返信元、添付画像の利用', description: '発言者やメンション先の名前・ID、返信元の情報、添付・生成画像を会話に含める。連携先の AI にも送信できる'}],

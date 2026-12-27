@@ -155,6 +155,29 @@ async fn send(
     Ok(send.await?.model().await?.id)
 }
 
+pub(super) fn watchable(message: &Message) -> bool {
+    !message.author.bot
+        && message.webhook_id.is_none()
+        && matches!(message.kind, MessageType::Regular | MessageType::Reply)
+        && !message.content.trim().is_empty()
+}
+
+pub(super) async fn send_detection(
+    http: &Client,
+    channel: Id<ChannelMarker>,
+    original: Id<MessageMarker>,
+    reply: Reply,
+) -> Result<()> {
+    match reply {
+        Reply::Text(text) => send(http, channel, original, None, Some(&text), &[], &[]).await?,
+        Reply::Embed { embed, .. } => {
+            send(http, channel, original, None, None, &[*embed], &[]).await?
+        }
+        _ => anyhow::bail!("検知結果はテキストまたは埋め込みで返してください"),
+    };
+    Ok(())
+}
+
 pub(super) async fn respond(
     app: &App,
     http: &Client,
@@ -248,6 +271,22 @@ mod tests {
             "attachments":[],"embeds":[],"pinned":false
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn watchers_skip_system_posts_and_bot_or_webhook_loops() {
+        let mut m = message();
+        assert!(watchable(&m));
+        m.kind = MessageType::Reply;
+        assert!(watchable(&m));
+        m.author.bot = true;
+        assert!(!watchable(&m));
+        m.author.bot = false;
+        m.webhook_id = Some(Id::new(8));
+        assert!(!watchable(&m));
+        m.webhook_id = None;
+        m.kind = MessageType::UserJoin;
+        assert!(!watchable(&m));
     }
 
     #[test]

@@ -106,6 +106,15 @@ impl Manifest {
                     || cmd.uses.iter().any(|s| s == crate::policy::MENTIONS),
                 "typing にはメンション購読が必要です"
             );
+            if cmd.uses.iter().any(|id| id == crate::policy::WATCH) {
+                ensure!(
+                    !cmd.uses.iter().any(|id| matches!(
+                        id.as_str(),
+                        crate::policy::MENTIONS | crate::policy::VOICE
+                    )),
+                    "通常投稿の検知はメンション・VC と別のコマンドにしてください"
+                );
+            }
             let mut parts = cmd.name.split(' ');
             ensure!(
                 parts.clone().count() <= 3 && parts.all(|part| valid_id(part) && part.len() <= 32),
@@ -228,6 +237,7 @@ pub enum Output {
     SavePersonal(String, Box<Output>, Option<String>),
     SaveChannel(String, Box<Output>, Option<String>),
     Mentions(bool, String),
+    Watch(bool, String),
     Voice(VoiceAction),
     Ignore,
 }
@@ -244,6 +254,7 @@ pub struct Input {
     pub channel: Option<String>,
     pub can_manage: bool,
     pub mentions_enabled: bool,
+    pub watching: bool,
     pub focused: Option<String>,
     pub state: String,
     pub display: Option<DisplayHint>,
@@ -253,6 +264,8 @@ struct Host {
     actor: Option<u64>,
     display: Option<DisplayHint>,
     announcements: bool,
+    watching: bool,
+    watch_change: Option<bool>,
     embed: Option<Box<Embed>>,
     buttons: Vec<Button>,
     state: String,
@@ -388,6 +401,16 @@ impl services::Host for Host {
 }
 
 impl self::nelfie::plugin::interactions::Host for Host {
+    fn watch_messages(&mut self, enabled: Option<bool>) -> Result<bool, String> {
+        if !self.allowed.iter().any(|id| id == crate::policy::WATCH) {
+            return Err("通常投稿の検知権限がありません".into());
+        }
+        if let Some(enabled) = enabled {
+            self.watch_change = Some(enabled);
+        }
+        Ok(self.watch_change.unwrap_or(self.watching))
+    }
+
     fn actor_id(&mut self) -> Result<Option<u64>, String> {
         if !self.allowed.iter().any(|id| id == crate::policy::ACTOR) {
             return Err("操作したユーザーの ID を取得する権限がありません".into());
@@ -517,6 +540,8 @@ impl Runtime {
                 access: None,
                 display: None,
                 announcements: false,
+                watching: false,
+                watch_change: None,
                 actor: None,
                 allowed: Vec::new(),
                 preference: None,
@@ -628,6 +653,7 @@ impl Runtime {
         let (mut store, guest) = self.instance(component).await?;
         let host = store.data_mut();
         host.actor = input.actor;
+        host.watching = input.watching;
         host.state = input.state;
         host.display = input.display;
         host.allowed = command.uses.clone();
@@ -666,6 +692,28 @@ impl Runtime {
                 ),
             "個人設定の同時保存には保存対象の応答が必要です"
         );
+        if request.message.is_some() && allowed(crate::policy::WATCH) {
+            ensure!(
+                matches!(output, CommandResponse::Text(_) | CommandResponse::Ignore),
+                "投稿の検知にはテキスト・埋め込み・無応答のいずれかを指定してください"
+            );
+        }
+        let valid_text = |s: &str| !s.trim().is_empty() && s.encode_utf16().count() <= 2000;
+        if let Some(enabled) = host.watch_change {
+            ensure!(
+                request.can_manage
+                    && request.message.is_none()
+                    && command.arguments.is_empty()
+                    && host.embed.is_none()
+                    && host.buttons.is_empty(),
+                "通常投稿の検知設定は管理者用コマンドで変更してください"
+            );
+            let CommandResponse::Text(text) = output else {
+                anyhow::bail!("検知の設定にはテキストで応答してください")
+            };
+            ensure!(valid_text(&text), "応答が不正です");
+            return Ok(Output::Watch(enabled, text));
+        }
         if let Some(mut embed) = host.embed.take() {
             let (text, record) = match output {
                 CommandResponse::Text(text) => (text, None),
@@ -686,7 +734,6 @@ impl Runtime {
                 None => reply,
             });
         }
-        let valid_text = |s: &str| !s.trim().is_empty() && s.encode_utf16().count() <= 2000;
         let mut saved_reply = |value: &str, reply: SavedReply| -> Result<Box<Output>> {
             ensure!(
                 value.len() <= 32768 && host.buttons.is_empty(),

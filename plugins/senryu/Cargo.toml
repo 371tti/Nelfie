@@ -1,0 +1,12 @@
+[package]
+name = "senryu"
+version = "0.1.0"
+edition = "2024"
+description = "会話に隠れた五・七・五と短歌を見つけ、よみがな付きで紹介します。手動の音数チェックにも対応します。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+nelfie-kotoba = { path = "../../crates/kotoba" }

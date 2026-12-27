@@ -30,6 +30,8 @@ interface interactions {
     // Staged on the current response. No message is sent from the guest.
     add-button: func(item: button) -> result<_, string>;
     state: func() -> string;
+    // None checks the current channel. Changes are staged until a successful command reply.
+    watch-messages: func(enabled: option<bool>) -> result<bool, string>;
     // None in the Web UI and CLI. No member list or profile is exposed.
     actor-id: func() -> result<option<u64>, string>;
 }

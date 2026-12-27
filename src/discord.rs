@@ -628,6 +628,7 @@ pub async fn run(
                 | ApplicationFlags::GATEWAY_MESSAGE_CONTENT_LIMITED,
         )
     });
+    app.set_message_content(content);
     if content {
         // Discord can omit both text and attachments on replies with notifications off.
         intents |= Intents::MESSAGE_CONTENT;
@@ -693,6 +694,31 @@ pub async fn run(
                     };
                     if !app.manages(guild) {
                         continue;
+                    }
+                    if content && chat::watchable(&message) {
+                        let channel = message.channel_id;
+                        let original = message.id;
+                        let author = message.author.id.get();
+                        for watch in app.watchers(guild, channel.get())? {
+                            let (app, http, text) =
+                                (app.clone(), http.clone(), message.content.clone());
+                            tokio::spawn(async move {
+                                match app.watch_reply(watch, author, text).await {
+                                    Ok(Some(reply)) => {
+                                        if chat::send_detection(&http, channel, original, reply)
+                                            .await
+                                            .is_err()
+                                        {
+                                            eprintln!(
+                                                "Guild {guild} で検知結果を送信できませんでした"
+                                            );
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(_) => eprintln!("Guild {guild} の投稿検知に失敗しました"),
+                                }
+                            });
+                        }
                     }
                     let Some(turn) = chat::incoming(guild, bot.get(), &message) else {
                         continue;

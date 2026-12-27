@@ -9,9 +9,24 @@ pub(super) struct Records {
     personal: BTreeMap<String, String>,
     channels: BTreeMap<u64, String>,
     pub(super) mentions: BTreeMap<u64, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) watches: BTreeMap<u64, String>,
+    #[serde(skip)]
+    pub(super) last_reply: BTreeMap<u64, std::time::Instant>,
 }
 
 impl Records {
+    pub(super) fn clear_watches(&mut self) {
+        self.watches.clear();
+        self.last_reply.clear();
+    }
+
+    pub(super) fn cooling_down(&self, channel: u64) -> bool {
+        self.last_reply
+            .get(&channel)
+            .is_some_and(|time| time.elapsed().as_secs() < 15)
+    }
+
     pub(super) fn inherit(&mut self, old: &Self, grants: &policy::Grants) {
         if grants.contains(policy::PERSONAL) {
             self.personal.clone_from(&old.personal);
@@ -42,6 +57,7 @@ pub(super) struct Snapshot {
     personal: Option<(String, Option<String>)>,
     shared: Option<Option<String>>,
     subscription: Option<String>,
+    watch: Option<String>,
 }
 
 impl App {
@@ -56,6 +72,7 @@ impl App {
         if !uses(policy::PERSONAL)
             && !uses(policy::CHANNEL)
             && !uses(policy::MENTIONS)
+            && !uses(policy::WATCH)
             && !uses(policy::SETTINGS)
         {
             return Ok(None);
@@ -80,6 +97,14 @@ impl App {
             _ => None,
         };
         let data = &saved.records;
+        let watch = data.watches.get(&channel).cloned();
+        input.watching = uses(policy::WATCH) && watch.is_some();
+        if input.message.is_some() && uses(policy::WATCH) {
+            ensure!(
+                watch.as_ref() == Some(&call.command.name),
+                "投稿の検知が解除されました"
+            );
+        }
         let subscription = data.mentions.get(&channel).cloned();
         input.mentions_enabled = uses(policy::MENTIONS) && subscription.is_some();
         if input.message.is_some() && uses(policy::MENTIONS) {
@@ -106,6 +131,7 @@ impl App {
             personal,
             shared,
             subscription,
+            watch,
         }))
     }
 
@@ -122,6 +148,7 @@ impl App {
             output,
             Output::SavePersonal(..)
                 | Output::SaveChannel(..)
+                | Output::Watch(..)
                 | Output::Mentions(..)
                 | Output::Preference(..)
         );
@@ -139,6 +166,18 @@ impl App {
         let id = &call.package.manifest.id;
         let mut state = self.guild(guild)?;
         let mut next = state.clone();
+        if matches!(output, Output::Watch(..)) {
+            ensure!(
+                matches!(actor, Actor::Discord(_)) && call.channel.is_some(),
+                UserError("投稿の検知は Discord で設定してください。".into())
+            );
+        }
+        if matches!(output, Output::Watch(true, _)) {
+            ensure!(
+                self.0.message_content.get() == Some(&true),
+                UserError("投稿の検知には Discord の Message Content Intent が必要です。".into())
+            );
+        }
         if matches!(output, Output::Mentions(true, _)) {
             let channel = snapshot.as_ref().unwrap().channel;
             ensure!(
@@ -244,6 +283,7 @@ impl Snapshot {
                     .personal
                     .as_ref()
                     .is_none_or(|(key, old)| old.as_ref() == data.personal.get(key))
+                && self.watch.as_ref() == data.watches.get(&channel)
                 && self.subscription.as_ref() == data.mentions.get(&channel)
                 && self
                     .preference
@@ -260,6 +300,15 @@ impl Snapshot {
             Output::SaveChannel(value, reply, preference) => {
                 Records::write(&mut data.channels, channel, value)?;
                 (*reply, preference)
+            }
+            Output::Watch(enabled, text) => {
+                if enabled {
+                    Records::write(&mut data.watches, channel, command.to_owned())?;
+                } else {
+                    data.watches.remove(&channel);
+                    data.last_reply.remove(&channel);
+                }
+                (Output::Text(text, vec![]), None)
             }
             Output::Mentions(enabled, text) => {
                 ensure!(
