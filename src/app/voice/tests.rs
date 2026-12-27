@@ -59,16 +59,16 @@ async fn speech_reaches_songbird_before_synthesis_finishes() -> Result<()> {
                             assert_eq!(query["speedScale"], 1.5);
                             if query["phrase"] == "さむずあっぷ" {
                                 let mut end = WAV[..44].to_vec();
-                                end[4..8].copy_from_slice(&9636u32.to_le_bytes());
-                                end[40..44].copy_from_slice(&9600u32.to_le_bytes());
-                                end.extend_from_slice(&8192i16.to_le_bytes().repeat(4800));
+                                end[4..8].copy_from_slice(&19236u32.to_le_bytes());
+                                end[40..44].copy_from_slice(&19200u32.to_le_bytes());
+                                end.extend_from_slice(&8192i16.to_le_bytes().repeat(9600));
                                 return Body::from(end);
                             }
                             let mut head = WAV[..44].to_vec();
-                            head[4..8].copy_from_slice(&19236u32.to_le_bytes());
-                            head[40..44].copy_from_slice(&19200u32.to_le_bytes());
-                            // 100 ms of mono PCM at 48 kHz, followed by a gated 100 ms.
-                            head.extend_from_slice(&16384i16.to_le_bytes().repeat(4800));
+                            head[4..8].copy_from_slice(&38436u32.to_le_bytes());
+                            head[40..44].copy_from_slice(&38400u32.to_le_bytes());
+                            // 100 ms of stereo PCM at 48 kHz, followed by a gated 100 ms.
+                            head.extend_from_slice(&[0, 64, 0, 32].repeat(4800));
                             let prefix = stream::iter([
                                 head[..7].to_vec(),
                                 head[7..45].to_vec(),
@@ -76,7 +76,7 @@ async fn speech_reaches_songbird_before_synthesis_finishes() -> Result<()> {
                             ]);
                             let tail = stream::once(async move {
                                 gate.notified().await;
-                                (-16384i16).to_le_bytes().repeat(4800)
+                                (-16384i16).to_le_bytes().repeat(9600)
                             });
                             Body::from_stream(prefix.chain(tail).map(Ok::<_, Infallible>))
                         }
@@ -164,7 +164,9 @@ async fn speech_reaches_songbird_before_synthesis_finishes() -> Result<()> {
         parsed.decoder.decode(&packet)?;
         Ok(Bytes::copy_from_slice(packet.buf()))
     };
-    let positive = 0.5f32.to_le_bytes().repeat(960);
+    let positive = [0.5f32.to_le_bytes(), 0.25f32.to_le_bytes()]
+        .concat()
+        .repeat(960);
     assert_eq!(packet()?, positive);
     // The gateway's one slot must remain held during a live response body.
     let speak = || {
@@ -190,10 +192,10 @@ async fn speech_reaches_songbird_before_synthesis_finishes() -> Result<()> {
         assert_eq!(packet()?, positive);
     }
     for _ in 0..5 {
-        assert_eq!(packet()?, (-0.5f32).to_le_bytes().repeat(960));
+        assert_eq!(packet()?, (-0.5f32).to_le_bytes().repeat(1920));
     }
     for _ in 0..5 {
-        assert_eq!(packet()?, 0.25f32.to_le_bytes().repeat(960));
+        assert_eq!(packet()?, 0.25f32.to_le_bytes().repeat(1920));
     }
     assert!(packet().is_err());
     drop(audio);

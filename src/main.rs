@@ -137,8 +137,12 @@ async fn main() -> Result<()> {
                 ..Default::default()
             };
             let output = rt.invoke(&plugin.component, cmd, input, None).await?;
-            let nelfie::runtime::Output::Text(text, buttons) = output else {
-                anyhow::bail!("この応答には Discord への接続が必要です")
+            let (text, buttons) = match output {
+                nelfie::runtime::Output::Text(text, buttons) => (text, buttons),
+                nelfie::runtime::Output::Embed(embed, buttons) => {
+                    (nelfie::embed_text(&embed), buttons)
+                }
+                _ => anyhow::bail!("この応答には Discord への接続が必要です"),
             };
             for button in buttons {
                 println!("ボタン　{}（{} 秒）", button.label, button.ttl_seconds);

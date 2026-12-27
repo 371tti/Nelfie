@@ -68,6 +68,8 @@ async fn segment(v: &Backend, input: &Speech, text: &str) -> Result<Wav, Failure
     .await?;
     let mut query: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(&query).map_err(|_| BAD_ENGINE)?;
+    query.insert("outputSamplingRate".into(), crate::wav::RATE.into());
+    query.insert("outputStereo".into(), true.into());
     if let Some(speed) = input.speed {
         query.insert("speedScale".into(), speed.into());
     }
@@ -113,8 +115,6 @@ pub(super) async fn synthesize(
 
     let mut parts = sentences(&input.text).into_iter();
     let first = segment(&v, &input, &parts.next().unwrap()).await?;
-    let rate = first.rate;
-    let media = format!("audio/L16;rate={rate};channels=1");
     // Keep one inference in flight. Once the current sentence has been sent
     // to the player, the next can synthesize while the previous one is playing.
     let state = (first, parts, OUTPUT_LIMIT, slot, v, input);
@@ -129,7 +129,6 @@ pub(super) async fn synthesize(
                     wav = segment(&v, &input, &text)
                         .await
                         .map_err(|_| anyhow::anyhow!("文の合成に失敗しました"))?;
-                    ensure!(wav.rate == rate, "合成中に音声形式が変更されました");
                 }
                 ensure!(wav.remaining <= left, "音声が上限を超えました");
                 wav.next().await
@@ -144,7 +143,11 @@ pub(super) async fn synthesize(
             }))
         },
     );
-    Ok(([(header::CONTENT_TYPE, media)], Body::from_stream(pcm)).into_response())
+    Ok((
+        [(header::CONTENT_TYPE, crate::wav::MEDIA)],
+        Body::from_stream(pcm),
+    )
+        .into_response())
 }
 
 #[cfg(test)]

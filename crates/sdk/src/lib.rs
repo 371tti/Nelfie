@@ -38,6 +38,54 @@ impl Message {
     }
 }
 
+/// A single Discord embed. The same buttons can be used as on a Message.
+pub struct Embed {
+    title: String,
+    color: u32,
+    fields: Vec<interactions::EmbedField>,
+    message: Message,
+}
+
+impl Embed {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            color: 0x5865f2,
+            fields: Vec::new(),
+            message: Message::new(""),
+        }
+    }
+
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        self.message.text = text.into();
+        self
+    }
+
+    pub fn color(mut self, rgb: u32) -> Self {
+        self.color = rgb;
+        self
+    }
+
+    pub fn field(
+        mut self,
+        name: impl Into<String>,
+        value: impl Into<String>,
+        inline: bool,
+    ) -> Self {
+        self.fields.push(interactions::EmbedField {
+            name: name.into(),
+            value: value.into(),
+            inline,
+        });
+        self
+    }
+
+    pub fn button(mut self, button: Button) -> Self {
+        self.message = self.message.button(button);
+        self
+    }
+}
+
 pub struct Button(interactions::Button);
 
 impl Button {
@@ -299,6 +347,13 @@ pub mod dispatch {
 
     pub trait Response {
         fn into_response(self) -> Result<CommandResponse, String>;
+    }
+
+    impl Response for super::Embed {
+        fn into_response(self) -> Result<CommandResponse, String> {
+            super::interactions::set_embed(&self.title, self.color, &self.fields)?;
+            self.message.into_response()
+        }
     }
 
     impl Response for super::Message {

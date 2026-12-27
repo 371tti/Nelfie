@@ -1,3 +1,4 @@
+use crate::app::updates::{MAX_UPDATES, Planned, Update};
 use anyhow::{Context, Result, bail};
 use axum::{
     Extension, Json, Router,
@@ -182,6 +183,87 @@ async fn catalog(w: &Web, user: &Identity) -> Result<Vec<CatalogItem<Offer>>> {
         })
         .collect();
     Ok(catalog)
+}
+
+async fn reviewed(w: &Web, user: &Identity) -> Result<Vec<Offer>> {
+    Ok(catalog(w, user)
+        .await?
+        .into_iter()
+        .filter(|o| {
+            o.availability == Availability::Available && o.package.stats.review == Review::Approved
+        })
+        .map(|o| o.package)
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct PlanQuery {
+    revision: String,
+    digest: Option<String>,
+}
+
+async fn plan_updates(
+    State(w): State<Web>,
+    Path((guild, id)): Path<(u64, String)>,
+    Extension(user): Extension<Identity>,
+    axum::extract::Query(query): axum::extract::Query<PlanQuery>,
+) -> Api<Json<Vec<Planned>>> {
+    let registry = w.registry.as_ref().context("レジストリが未設定です")?;
+    let offers = reviewed(&w, &user).await?;
+    Ok(Json(w.app.plan_updates(
+        guild,
+        &query.revision,
+        &registry.origin(),
+        &id,
+        query.digest.as_deref(),
+        &offers,
+    )?))
+}
+
+async fn update(
+    State(w): State<Web>,
+    Path(guild): Path<u64>,
+    Extension(user): Extension<Identity>,
+    headers: HeaderMap,
+    Json(updates): Json<Vec<Update>>,
+) -> Api<StatusCode> {
+    let revision = revision(&headers)?;
+    let registry = w.registry.as_ref().context("レジストリが未設定です")?;
+    if !(1..=MAX_UPDATES).contains(&updates.len()) {
+        return Err(Failure(anyhow::anyhow!(
+            "一度に更新できるのは 1〜8 件です。"
+        )));
+    }
+    let offers = reviewed(&w, &user).await?;
+    let permit = w
+        .compilers
+        .clone()
+        .try_acquire_owned()
+        .context("検証処理が混み合っています")?;
+    let mut items = Vec::new();
+    for update in updates {
+        let s = &update.selection;
+        if !offers.iter().any(|o| {
+            o.publisher == s.publisher
+                && o.listing.manifest.id == s.id
+                && o.listing.manifest.version == s.version
+                && o.listing.digest == s.digest
+        }) {
+            return Err(Failure(anyhow::anyhow!(
+                "{} の審査状態または配布物が変更されました。更新を再確認してください。",
+                s.id
+            )));
+        }
+        let bytes = registry.download(s).await?;
+        items.push((update, bytes));
+    }
+    let origin = registry.origin();
+    blocking(move || {
+        let _permit = permit;
+        w.app.update(guild, &revision, origin, items)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn registry_list(
@@ -477,6 +559,10 @@ async fn interact(
 
 fn render(reply: Reply) -> Result<Response> {
     Ok(match reply {
+        Reply::Embed { embed, buttons } => {
+            Json(json!({"content":crate::embed_text(&embed),"embed":embed,"buttons":buttons}))
+                .into_response()
+        }
         Reply::Buttons { content, buttons } => {
             Json(json!({"content":content,"buttons":buttons})).into_response()
         }
@@ -552,6 +638,8 @@ pub fn router(
         .route("/api/guilds/{guild}/complete", post(complete))
         .route("/api/guilds/{guild}/interact", post(interact))
         .route("/api/guilds/{guild}/install", post(install))
+        .route("/api/guilds/{guild}/updates/{id}", get(plan_updates))
+        .route("/api/guilds/{guild}/updates", post(update))
         .route(
             "/api/guilds/{guild}/plugins/{plugin}/{action}",
             post(change),

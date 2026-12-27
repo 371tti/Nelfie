@@ -367,7 +367,7 @@ pub(crate) async fn playback(
     let (tx, queue) = mpsc::channel(8);
     let current = float_pcm(pcm.next().await?.context("音声が空です")?);
     let source = ReadOnlySource::new(Pcm { current, queue });
-    let input = RawAdapter::new(source, pcm.rate, 1).into();
+    let input = RawAdapter::new(source, crate::wav::RATE, 2).into();
     let feed = async move {
         while let Some(chunk) = pcm.next().await? {
             timeout(Duration::from_secs(10), tx.send(float_pcm(chunk)))

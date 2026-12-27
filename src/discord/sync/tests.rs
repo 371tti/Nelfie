@@ -85,7 +85,12 @@ async fn global_sync_replaces_legacy_commands_and_exposes_only_guild_helpers() -
         let body = replies.try_recv()?;
         assert_eq!(body["type"], 4);
         assert_eq!(body["data"]["flags"], 64);
-        assert!(body["data"]["content"].as_str().unwrap().contains(expected));
+        assert!(
+            body["data"]["embeds"][0]["description"]
+                .as_str()
+                .unwrap()
+                .contains(expected)
+        );
     }
     server.abort();
     Ok(())
@@ -163,9 +168,14 @@ async fn test_commands_replace_stale_definitions_and_keep_private_responses() ->
         .route(
             "/api/v10/webhooks/1/test/messages/@original",
             patch(move |Json(body): Json<serde_json::Value>| async move {
-                out.send(body["content"].as_str().unwrap().to_owned())
-                    .await
-                    .unwrap();
+                out.send(
+                    body["embeds"][0]["description"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                )
+                .await
+                .unwrap();
                 StatusCode::OK
             }),
         );

@@ -3,6 +3,7 @@ mod dependencies;
 mod records;
 mod responses;
 mod turn;
+pub(crate) mod updates;
 pub use calls::Access;
 pub(crate) use turn::Turn;
 mod interaction;
@@ -675,6 +676,27 @@ impl App {
         aliases: Values,
         providers: Values,
     ) -> Result<()> {
+        let mut plugin = self.prepare(bytes, delivery, aliases, providers)?;
+        let id = plugin.package.manifest.id.clone();
+        self.edit(guild, expected, |next| {
+            if let Some(old) = next.plugins.get(&id) {
+                plugin.upgrade_from(old, &self.0.storage, guild)?;
+            }
+            let digest = plugin.saved.digest.clone();
+            next.plugins.insert(id.clone(), plugin);
+            next.check_links(&id)?;
+            next.validate()?;
+            self.0.storage.cache(&digest, bytes)
+        })
+    }
+
+    fn prepare(
+        &self,
+        bytes: &[u8],
+        delivery: Delivery,
+        aliases: Values,
+        providers: Values,
+    ) -> Result<Installed> {
         let digest = match &delivery {
             Delivery::Local { digest, .. } => digest,
             Delivery::Registry { selection, .. } => &selection.digest,
@@ -721,19 +743,10 @@ impl App {
             preferences: BTreeMap::new(),
             records: Default::default(),
         };
-        let mut plugin = Installed::new(package, saved)?;
+        let plugin = Installed::new(package, saved)?;
         plugin.check_host(&self.0.host)?;
         plugin.check_grants()?;
-        self.edit(guild, expected, |next| {
-            if let Some(old) = next.plugins.get(&id) {
-                plugin.upgrade_from(old, &self.0.storage, guild)?;
-            }
-            let digest = plugin.saved.digest.clone();
-            next.plugins.insert(id.clone(), plugin);
-            next.check_links(&id)?;
-            next.validate()?;
-            self.0.storage.cache(&digest, bytes)
-        })
+        Ok(plugin)
     }
 
     pub fn change(&self, guild: u64, expected: &str, id: &str, change: Change) -> Result<()> {
@@ -1055,6 +1068,15 @@ impl App {
             .await?;
         let id = &call.package.manifest.id;
         match output {
+            Output::Embed(embed, items) => {
+                let buttons = if items.is_empty() {
+                    vec![]
+                } else {
+                    self.issue_buttons(guild, id.clone(), call.revision, actor, items)
+                        .await?
+                };
+                Ok(Reply::Embed { embed, buttons })
+            }
             Output::Text(content, buttons) if !buttons.is_empty() => {
                 let buttons = self
                     .issue_buttons(guild, id.clone(), call.revision, actor, buttons)

@@ -27,7 +27,7 @@ use twilight_model::{
         },
     },
     channel::message::{
-        AllowedMentions, Component, MessageFlags,
+        AllowedMentions, Component, Embed, MessageFlags,
         component::{ActionRow, Button, ButtonStyle, Label, TextInput, TextInputStyle},
     },
     http::attachment::Attachment,
@@ -35,6 +35,7 @@ use twilight_model::{
     id::Id,
 };
 use twilight_util::builder::command::{CommandBuilder, SubCommandBuilder, SubCommandGroupBuilder};
+use twilight_util::builder::embed::EmbedBuilder;
 
 // Discord registers one command ID per root. Keep leaves separate in the
 // manifest so each handler retains its own argument types and permissions.
@@ -220,6 +221,38 @@ fn modal_fields(components: Vec<ModalInteractionComponent>) -> Result<crate::con
     Ok(values)
 }
 
+fn notice(title: &str, text: String, color: u32) -> Embed {
+    EmbedBuilder::new()
+        .title(title)
+        .description(text)
+        .color(color)
+        .build()
+}
+
+fn failure(text: String) -> Reply {
+    Reply::Embed {
+        embed: Box::new(notice("エラー", text, 0xed4245)),
+        buttons: vec![],
+    }
+}
+
+fn command_message(reply: Reply) -> (Embed, Vec<Component>) {
+    let (embed, buttons) = match reply {
+        Reply::Embed { embed, buttons } => (*embed, buttons),
+        Reply::Buttons { content, buttons } => (notice("Nelfie", content, 0x5865f2), buttons),
+        Reply::Text(text) => (notice("Nelfie", text, 0x5865f2), vec![]),
+        _ => unreachable!("attachments and forms are delivered separately"),
+    };
+    (
+        embed,
+        if buttons.is_empty() {
+            vec![]
+        } else {
+            button_row(buttons)
+        },
+    )
+}
+
 #[expect(
     deprecated,
     reason = "Twilight requires TextInput.label to be explicitly set to None inside a Label"
@@ -262,14 +295,11 @@ fn interaction_response(reply: Reply) -> InteractionResponse {
         reply => {
             data.flags = Some(MessageFlags::EPHEMERAL);
             data.allowed_mentions = Some(AllowedMentions::default());
-            data.content = Some(match reply {
-                Reply::Buttons { content, buttons } => {
-                    data.components = Some(button_row(buttons));
-                    content
-                }
-                Reply::Text(content) => content,
-                _ => unreachable!("interaction handlers cannot request official APIs"),
-            });
+            let (embed, components) = command_message(reply);
+            data.embeds = Some(vec![embed]);
+            if !components.is_empty() {
+                data.components = Some(components);
+            }
             InteractionResponseType::ChannelMessageWithSource
         }
     };
@@ -314,7 +344,7 @@ async fn respond(
                 .await
             {
                 Ok(reply) => reply,
-                Err(error) => Reply::Text(
+                Err(error) => failure(
                     match error.downcast_ref::<crate::app::InteractionDenied>() {
                         Some(reason) => reason.to_string(),
                         None => {
@@ -480,10 +510,11 @@ async fn respond(
                 if updates.is_closed() {
                     break;
                 }
+                let embeds = [notice("処理中", text, 0x5865f2)];
                 let update = client
                     .update_response(&interaction.token)
                     .allowed_mentions(Some(&allowed))
-                    .content(Some(&text));
+                    .embeds(Some(&embeds));
                 let _ =
                     tokio::time::timeout(std::time::Duration::from_secs(6), async { update.await })
                         .await;
@@ -494,33 +525,34 @@ async fn respond(
             Ok(reply) => reply,
             Err(error) => {
                 eprintln!("Guild {guild} でコマンドの実行に失敗しました");
-                Reply::Text(match error.downcast_ref::<UserError>() {
+                failure(match error.downcast_ref::<UserError>() {
                     Some(limit) => limit.to_string(),
                     None => "コマンドを実行できませんでした。".into(),
                 })
             }
         }
     } else {
-        Reply::Text("コマンドが変更されたか、利用できません。".into())
+        failure("コマンドが変更されたか、利用できません。".into())
     };
     let mentions = AllowedMentions::default();
     let update = client
         .update_response(&interaction.token)
         .allowed_mentions(Some(&mentions));
     let sent = match reply {
-        Reply::Buttons { content, buttons } => {
-            update
-                .content(Some(&content))
-                .components(Some(&button_row(buttons)))
-                .await
-        }
         Reply::Form { .. } => unreachable!("only a button can open a modal"),
-        Reply::Text(content) => update.content(Some(&content)).await,
         Reply::Attachments(mut files) => {
             let caption = files[0].caption.take();
             update
                 .content(caption.as_deref())
+                .embeds(Some(&[]))
                 .attachments(&attachments(files))
+                .await
+        }
+        reply => {
+            let (embed, components) = command_message(reply);
+            update
+                .embeds(Some(&[embed]))
+                .components(Some(&components))
                 .await
         }
     };
@@ -528,7 +560,11 @@ async fn respond(
         eprintln!("Guild {guild} への応答を送信できませんでした");
         if client
             .update_response(&interaction.token)
-            .content(Some("応答の送信に失敗しました。"))
+            .embeds(Some(&[notice(
+                "エラー",
+                "応答の送信に失敗しました。".into(),
+                0xed4245,
+            )]))
             .await
             .is_err()
         {
@@ -735,6 +771,26 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::HashMap;
+
+    #[test]
+    fn private_command_responses_keep_controls_and_suppress_mentions() {
+        let data = interaction_response(Reply::Buttons {
+            content: "<@42>".into(),
+            buttons: vec![Control {
+                label: "次へ".into(),
+                custom_id: "nf:1".into(),
+            }],
+        })
+        .data
+        .unwrap();
+        assert_eq!(data.flags, Some(MessageFlags::EPHEMERAL));
+        assert_eq!(data.allowed_mentions, Some(AllowedMentions::default()));
+        assert!(data.content.is_none());
+        assert_eq!(data.components.unwrap().len(), 1);
+        let embed = data.embeds.unwrap().remove(0);
+        assert_eq!(embed.description.as_deref(), Some("<@42>"));
+        assert_ne!(embed.color, command_message(failure("失敗".into())).0.color);
+    }
 
     #[test]
     fn modal_is_an_initial_response_and_only_accepts_labeled_text_once() -> Result<()> {

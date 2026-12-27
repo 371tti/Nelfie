@@ -348,11 +348,11 @@ function levelBadge({level, scopes}, prefix = '') {
 
 // Follow only the requested operation. The provider's other endpoints can have
 // unrelated permissions, including external access.
-function apiRoute(id, name) {
+function apiRoute(id, name, graph = installed) {
   const steps = new Map()
   const scopes = {}
   function visit(id, op) {
-    const provider = installed.find(p => p.id === id)
+    const provider = graph.find(p => p.id === id)
     const key = id + ' / ' + op
     if (!provider || steps.has(key)) return
     const [api, method] = op.split('.')
@@ -369,7 +369,7 @@ function apiRoute(id, name) {
   return {level: Math.max(1, ...Object.values(scopes)), scopes, steps: [...steps.values()]}
 }
 
-function permission(plugin, scope, providers = plugin.providers, showUsage = true) {
+function permission(plugin, scope, providers = plugin.providers, showUsage = true, graph = installed) {
   const info = el('span', 'layout-stack permission-info')
   if (showUsage) {
     const from = plugin.commands.filter(c => c.uses?.includes(scope)).map(c => '/' + c.name)
@@ -392,7 +392,7 @@ function permission(plugin, scope, providers = plugin.providers, showUsage = tru
     }
     return info
   }
-  const route = apiRoute(providers?.[scope.split('.')[0]], scope)
+  const route = apiRoute(providers?.[scope.split('.')[0]], scope, graph)
   const chain = el('span', 'layout-stack gap-half')
   for (const {provider, endpoint, op} of route.steps) {
     const stepInfo = el('span', 'layout-stack gap-half',
@@ -743,6 +743,7 @@ function manage(plugin) {
   const grants = Object.keys(plugin.permissions.scopes)
   const actions = $('#page-actions')
   actions.replaceChildren(enableSwitch(plugin))
+  if (plugin.source) actions.append(button('更新を確認', () => checkUpdates(plugin)))
   actions.append(button('権限を確認', () => {
     showDialog('許可済みの権限', pluginContext(plugin), permissionList(plugin, grants),
       el('small', '', 'Bot の権限上限は L' + maxPermissionLevel + ' です。無効なプラグインは操作を実行できません。'))
@@ -804,13 +805,13 @@ function pluginContext(plugin, source = sourceLabel(plugin)) {
     guild.id ? guildIdentity(guild) : '')
 }
 
-function permissionList(plugin, grants, providers, consent = false) {
+function permissionList(plugin, grants, providers, consent = false, graph = installed) {
   const groups = el('div', 'layout-stack')
   const scopes = Object.fromEntries(grants.map(id => [id, plugin.permissions.scopes[id]]))
   for (let level = 0; level <= plugin.permissions.level; level++) {
     const list = el('div', 'layout-stack permission-list')
     for (const scope of grants.filter(id => scopes[id] === level)) {
-      const info = permission(plugin, scope, providers)
+      const info = permission(plugin, scope, providers, true, graph)
       if (consent) {
         const checkbox = el('input', '')
         checkbox.type = 'checkbox'
@@ -843,7 +844,86 @@ function confirmPermissions(plugin, source, grants, verb, install, back, provide
     el('p', '', verb + 'するには、呼び出し先を含めて内容を確認し、操作ごとに許可してください。'), consent)
 }
 
-function review(plugin, file) {
+async function checkUpdates(plugin, digest) {
+  const params = new URLSearchParams({revision})
+  if (digest) params.set('digest', digest)
+  const status = el('p', '', '審査済みのバージョンと API の組み合わせを確認しています…')
+  const title = 'プラグインの更新'
+  showDialog(title, pluginContext(plugin), status)
+  try {
+    const plan = await api(base() + '/updates/' + plugin.id + '?' + params)
+    if (!status.isConnected) return
+    if (!plan.length) {
+      status.textContent = '利用できる新しい審査済みバージョンはありません。'
+      return
+    }
+    const graph = installed.map(p => {
+      const next = plan.find(pkg => pkg.id === p.id)
+      return next ? {...p, ...next} : p
+    })
+    const changes = []
+    const form = action(plan.length === 1 ? '許可して更新' : plan.length + ' 件を許可して更新', async () => {
+      if (params.get('revision') !== revision) throw Error('構成が変更されました。更新内容を再確認してください。')
+      await change('/updates', changes.map(read => read()), plan.map(p => p.id + ' v' + p.version).join('、') + ' に更新しました。')
+    })
+    const body = el('div', 'layout-stack')
+    form.prepend(body)
+    body.append(el('p', '', plan.length > 1
+      ? '必須 API の互換性を保つため、次のプラグインを同時に更新します。1 件でも失敗すると、すべて元の状態を維持します。'
+      : '設定と有効状態を引き継ぎます。新たに必要な権限を確認してください。'))
+    for (const next of plan) {
+      const {id, version, digest, publisher, aliases, providers, subscriptions} = next
+      const old = installed.find(p => p.id === id)
+      const grants = Object.keys(next.permissions.scopes)
+      const prior = Object.keys(old.permissions.scopes)
+      const added = grants.filter(key => !prior.includes(key))
+      const removed = prior.filter(key => !grants.includes(key))
+      const section = el('section', 'ui-panel layout-stack',
+        el('div', 'layout-cluster x-between', el('h3', '', id), reviewBadge(next)),
+        el('div', 'layout-cluster gap-half', el('small', '', 'v' + old.version + ' →'), el('strong', '', 'v' + version), el('small', '', '公開者　' + publisher)),
+        el('p', '', next.publication.description))
+      body.append(section)
+      for (const [api, provider] of Object.entries(providers)) {
+        const target = graph.find(p => p.id === provider)
+        section.append(el('div', 'layout-cluster gap-half', el('code', '', api), '提供元　' + provider + ' v' + target.version))
+      }
+      const lost = old.fields.filter(f => !next.fields.some(n => n.key === f.key && (n.kind === 'secret') === (f.kind === 'secret')))
+      if (lost.length) section.append(el('p', 'ui-alert ui-state--warning', '引き継がれない設定　' + lost.map(f => f.key).join('、')))
+      if (added.length) section.append(el('strong', '', '追加の権限を許可'), permissionList(next, added, providers, true, graph))
+      else section.append(el('small', '', '追加の権限はありません。'))
+      if (removed.length) section.append(el('small', '', '解除される権限　' + removed.join('、')))
+      const same = grants.filter(key => prior.includes(key))
+      if (same.length) section.append(el('details', '', el('summary', '', '継続する権限（' + same.length + '件）'), permissionList(next, same, providers, false, graph)))
+      const renew = (label, entries) => {
+        const input = el('input', '')
+        input.type = 'checkbox'
+        if (entries.length) section.append(el('label', 'dialog-choice', input,
+          el('span', 'layout-stack gap-half', el('strong', '', label + '（任意）'), el('small', '', entries.join('、')))))
+        return input
+      }
+      const keep = Object.fromEntries(Object.entries(old.api_grants).filter(([name, hash]) =>
+        grants.includes('api.optional') && !grants.includes(name) && old.available_apis.includes(name) &&
+        graph.some(p => p.id === name.split('/')[0] && p.digest === hash)))
+      const tools = renew('任意 API を再許可', Object.keys(keep))
+      const channels = renew('チャンネルの購読を再許可', Object.keys(subscriptions).map(key => key + '　/' + subscriptions[key]))
+      if (Object.keys(old.api_grants).length || Object.keys(subscriptions).length) {
+        section.append(el('small', '', '再許可しなかった連携と購読は解除されます。'))
+      }
+      changes.push(() => ({id, version, digest, publisher, aliases, providers, grants,
+        api_grants: tools.checked ? keep : {}, subscriptions: channels.checked ? subscriptions : {}}))
+    }
+    for (const caller of installed.filter(p => !plan.some(n => n.id === p.id))) {
+      const lost = Object.keys(caller.api_grants).filter(name => plan.some(n => n.id === name.split('/')[0]))
+      if (lost.length) body.append(el('p', 'ui-alert ui-state--warning', caller.id + ' で再許可が必要になる API　' + lost.join('、')))
+    }
+    form.querySelector('.form-actions').prepend(button('キャンセル', () => dialog.close()))
+    showDialog(title, guildIdentity(guild), form)
+  } catch (error) {
+    feedback(status, error.message, true)
+  }
+}
+
+function review(plugin, file, manual = false) {
   const {publisher, id, version, digest} = plugin
   const previous = installed.find(item => item.id === id)
   const source = file ? 'ファイル　' + file.name : '公開者　' + plugin.publication.author.name + '　' + publisher
@@ -907,6 +987,13 @@ function review(plugin, file) {
       })
       details.append(el('div', 'form-actions', inspect))
     }
+    return
+  }
+  if (previous && !manual && plugin.stats.review === 'approved') {
+    details.append(el('p', '', '必須 API が変わる場合は、関連するプラグインもまとめて確認できます。'),
+      el('div', 'form-actions',
+        button('個別に設定', () => review(plugin, file, true)),
+        button('更新を確認', () => checkUpdates(previous, digest), 'primary')))
     return
   }
   const verb = previous ? '更新' : '導入'

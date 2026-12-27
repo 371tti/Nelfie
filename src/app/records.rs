@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 pub(super) struct Records {
     personal: BTreeMap<String, String>,
     channels: BTreeMap<u64, String>,
-    mentions: BTreeMap<u64, String>,
+    pub(super) mentions: BTreeMap<u64, String>,
 }
 
 impl Records {
@@ -258,10 +258,14 @@ impl App {
             _ = typing, if show_typing => run.await?,
         };
         match output {
+            Output::Embed(embed, buttons) if buttons.is_empty() => Ok(Some(Reply::Embed {
+                embed,
+                buttons: vec![],
+            })),
             Output::Text(text, buttons) if buttons.is_empty() => Ok(Some(Reply::Text(text))),
             Output::Attachments(files) => Ok(Some(Reply::Attachments(files))),
             Output::Ignore => Ok(None),
-            _ => anyhow::bail!("メンションにはテキストか添付で返信してください"),
+            _ => anyhow::bail!("メンションにはテキスト・埋め込み・添付で返信してください"),
         }
     }
 }

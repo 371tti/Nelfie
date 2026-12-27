@@ -18,7 +18,7 @@ target/debug/nelfie build plugins/chat
 
 [Web UI](servers.md) でレジストリからインストールするか、セルフホストの `--allow-local` で各ディレクトリの `dist/*.zip` を選ぶ。公式ホストでは両パッケージの実行承認が必要。API キーは [Provider の設定](../plugins/openai-provider/config.yaml) に対応する管理画面で入力する。配布する YAML には書き込まない。
 
-更新時は新しい Core とレジストリでビルドしたパッケージを使う。Chat は `openai-provider/text@3` を要求するため、Provider も更新する。提供元と任意 API の許可を確認し、共有会話を使うチャンネルでは更新後に `/chat enable` を再実行する。
+Chat 0.4.0 と OpenAI Provider 0.1.2 を使っている場合は、Guild 管理でどちらかの「更新を確認」を開く。Chat 0.5.0 は `openai-provider/text@3` を使うため、Provider 0.2.0 とまとめて更新できる。追加の権限と、画像・返信元・ユーザー情報の送信範囲を確認する。既存の任意 API とチャンネル購読は、更新画面で再許可したものだけを引き継ぐ。更新後に管理画面で任意 API を選び直したり、各チャンネルで `/chat enable` を実行したりすることもできる。
 
 1. Guild 管理者は `openai-provider` を導入し、API キーとモデル一覧を設定して有効にする。新規導入時の既定モデルは `gpt-6-luna`。更新時には既存のモデル一覧とチャンネルの選択を引き継ぐ。次に `chat` を導入し、提供元と権限を確認して有効にする。
 2. `/chat ask message:こんにちは` は Guild・チャンネル・本人ごとの会話で、返答は本人にだけ表示する。`reset:true` で最初から話せる。メッセージなしで `reset:true` だけを指定すると、推論を行わず自分の履歴を消去する。`tool` で今回だけ使うツールを選べる。`off` で無効にする。Web の実行テストは Discord と異なる領域に置く。

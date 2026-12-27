@@ -18,7 +18,9 @@ wasmtime::component::bindgen!({
     exports: { default: async },
     with: {"nelfie:plugin/services.file": crate::services::File},
 });
-use self::nelfie::plugin::services;
+use self::nelfie::plugin::{interactions::EmbedField, services};
+use twilight_model::channel::message::Embed;
+use twilight_util::builder::embed::{EmbedBuilder, EmbedFieldBuilder};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -200,6 +202,7 @@ impl Command {
 pub use self::nelfie::plugin::interactions::Button;
 
 pub enum Output {
+    Embed(Box<Embed>, Vec<Button>),
     Text(String, Vec<Button>),
     Attachments(Vec<Attachment>),
     Playback(Playback),
@@ -229,6 +232,7 @@ pub struct Input {
 }
 
 struct Host {
+    embed: Option<Box<Embed>>,
     buttons: Vec<Button>,
     state: String,
     limits: StoreLimits,
@@ -367,6 +371,29 @@ impl self::nelfie::plugin::interactions::Host for Host {
         self.state.clone()
     }
 
+    fn set_embed(
+        &mut self,
+        title: String,
+        color: u32,
+        fields: Vec<EmbedField>,
+    ) -> Result<(), String> {
+        if self.embed.is_some()
+            || title.trim().is_empty()
+            || fields
+                .iter()
+                .any(|f| f.name.trim().is_empty() || f.value.trim().is_empty())
+        {
+            return Err("埋め込みは1件のみ指定でき、タイトル・項目名・値は必須です".into());
+        }
+        let mut embed = EmbedBuilder::new().title(title).color(color);
+        for field in fields {
+            let item = EmbedFieldBuilder::new(field.name, field.value);
+            embed = embed.field(if field.inline { item.inline() } else { item });
+        }
+        self.embed = Some(Box::new(embed.build()));
+        Ok(())
+    }
+
     fn add_button(&mut self, item: Button) -> Result<(), String> {
         if self.buttons.len() >= 5
             || item.label.trim().is_empty()
@@ -436,6 +463,7 @@ impl Runtime {
                 preference: None,
                 failure: None,
                 buttons: Vec::new(),
+                embed: None,
                 state: String::new(),
                 started: std::time::Instant::now(),
             },
@@ -573,6 +601,16 @@ impl Runtime {
                 ),
             "個人設定の同時保存には保存対象の応答が必要です"
         );
+        if let Some(mut embed) = host.embed.take() {
+            let CommandResponse::Text(text) = output else {
+                anyhow::bail!("埋め込みはコマンドのテキスト応答でのみ使えます")
+            };
+            if !text.is_empty() {
+                embed.description = Some(text);
+            }
+            twilight_validate::embed::embed(&embed)?;
+            return Ok(Output::Embed(embed, std::mem::take(&mut host.buttons)));
+        }
         let valid_text = |s: &str| !s.trim().is_empty() && s.encode_utf16().count() <= 2000;
         let mut saved_reply = |value: &str, reply: SavedReply| -> Result<Box<Output>> {
             ensure!(

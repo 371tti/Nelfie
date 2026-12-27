@@ -1,4 +1,4 @@
-use super::{Client, Reply, attachments};
+use super::{Client, Embed, Reply, attachments, notice};
 use crate::{App, app::Turn, services::UserError};
 use anyhow::Result;
 use serde_json::json;
@@ -86,6 +86,7 @@ async fn send(
     original: Id<MessageMarker>,
     progress: Option<Id<MessageMarker>>,
     content: Option<&str>,
+    embeds: &[Embed],
     files: &[twilight_model::http::attachment::Attachment],
 ) -> Result<Id<MessageMarker>> {
     let allowed = AllowedMentions::default();
@@ -93,7 +94,8 @@ async fn send(
         let mut update = http
             .update_message(channel, id)
             .allowed_mentions(Some(&allowed))
-            .content(content);
+            .content(content)
+            .embeds(Some(embeds));
         if !files.is_empty() {
             update = update.attachments(files);
         }
@@ -108,6 +110,9 @@ async fn send(
         .create_message(channel)
         .reply(original)
         .allowed_mentions(Some(&allowed));
+    if !embeds.is_empty() {
+        send = send.embeds(embeds);
+    }
     if let Some(content) = content {
         send = send.content(content);
     }
@@ -142,7 +147,15 @@ pub(super) async fn respond(
             }
             if let Ok(Ok(id)) = tokio::time::timeout(
                 Duration::from_secs(6),
-                send(http, channel, message.id, progress, Some(&text), &[]),
+                send(
+                    http,
+                    channel,
+                    message.id,
+                    progress,
+                    None,
+                    &[notice("処理中", text, 0x5865f2)],
+                    &[],
+                ),
             )
             .await
             {
@@ -151,10 +164,13 @@ pub(super) async fn respond(
         }
     };
     let (result, ()) = tokio::join!(run, report);
-    let (text, files) = match result {
+    let (text, embeds, files) = match result {
         Ok(None) => return Ok(()),
-        Ok(Some(Reply::Text(text))) => (Some(text), vec![]),
-        Ok(Some(Reply::Attachments(mut files))) => (files[0].caption.take(), attachments(files)),
+        Ok(Some(Reply::Text(text))) => (Some(text), vec![], vec![]),
+        Ok(Some(Reply::Embed { embed, .. })) => (None, vec![*embed], vec![]),
+        Ok(Some(Reply::Attachments(mut files))) => {
+            (files[0].caption.take(), vec![], attachments(files))
+        }
         Ok(_) => unreachable!(),
         Err(error) => {
             eprintln!("Guild {guild} で会話の処理に失敗しました");
@@ -163,10 +179,23 @@ pub(super) async fn respond(
                 .map_or("応答を生成できませんでした。", |e| {
                     e.0.as_str()
                 });
-            (Some(text.to_owned()), vec![])
+            (
+                None,
+                vec![notice("エラー", text.to_owned(), 0xed4245)],
+                vec![],
+            )
         }
     };
-    send(http, channel, message.id, progress, text.as_deref(), &files).await?;
+    send(
+        http,
+        channel,
+        message.id,
+        progress,
+        text.as_deref(),
+        &embeds,
+        &files,
+    )
+    .await?;
     Ok(())
 }
 

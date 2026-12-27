@@ -472,7 +472,7 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    pub(crate) const WAV: &[u8] = b"RIFF&\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\x02\0\0\0\0\0";
+    pub(crate) const WAV: &[u8] = b"RIFF(\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0data\x04\0\0\0\0\0\0\0";
     const TOKEN: &str = "12345678901234567890123456789012";
     fn voice(engine: Url) -> Backend {
         Backend {
@@ -524,7 +524,7 @@ pub(crate) mod tests {
         over[40..44].copy_from_slice(&(OUTPUT_LIMIT as u32).to_le_bytes());
         over[4..8].copy_from_slice(&(OUTPUT_LIMIT as u32 + 36).to_le_bytes());
         assert!(Wav::open(response(over)).await.is_err());
-        for size in [45, 47] {
+        for size in [47, 49] {
             let mut bytes = WAV.to_vec();
             bytes.resize(size, 0);
             let mut wav = Wav::open(response(bytes)).await.unwrap();
@@ -562,11 +562,13 @@ pub(crate) mod tests {
             Json(query): Json<Value>,
         ) -> &'static [u8] {
             assert_eq!(params["segment_length"], "0.32");
-            let expected = match params["speaker"].parse::<u32>().unwrap() {
+            let mut expected = match params["speaker"].parse::<u32>().unwrap() {
                 7 => json!({"speedScale":1,"pitchScale":0,"accentPhrases":[]}),
                 8 => json!({"speedScale":2.0,"pitchScale":-0.15,"accentPhrases":[]}),
                 _ => unreachable!(),
             };
+            expected["outputSamplingRate"] = json!(48000);
+            expected["outputStereo"] = json!(true);
             assert_eq!(query, expected);
             WAV
         }

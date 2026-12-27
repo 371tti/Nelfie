@@ -9,6 +9,15 @@ interface interactions {
         everyone: bool,
     }
 
+    record embed-field {
+        name: string,
+        value: string,
+        inline: bool,
+    }
+
+    // The command text supplies the description, which may be empty for an embed.
+    set-embed: func(title: string, color: u32, fields: list<embed-field>) -> result<_, string>;
+
     // Staged on the current response. No message is sent from the guest.
     add-button: func(item: button) -> result<_, string>;
     state: func() -> string;
