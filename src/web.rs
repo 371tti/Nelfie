@@ -523,7 +523,13 @@ fn render(reply: Reply) -> Result<Response> {
     })
 }
 
-pub fn router(app: App, auth: Auth, registry: Option<RegistryClient>, local: bool) -> Router {
+pub fn router(
+    app: App,
+    auth: Auth,
+    registry: Option<RegistryClient>,
+    local: bool,
+    web_dir: &std::path::Path,
+) -> Router {
     let w = Web {
         app,
         auth: auth.clone(),
@@ -563,14 +569,14 @@ pub fn router(app: App, auth: Auth, registry: Option<RegistryClient>, local: boo
                 .layer(DefaultBodyLimit::max(MAX_PACKAGE)),
         );
     }
-    let dashboard = ServeFile::new(concat!(env!("CARGO_MANIFEST_DIR"), "/web/index.html"));
+    let dashboard = ServeFile::new(web_dir.join("index.html"));
     api.route_layer(middleware::from_fn_with_state(w.clone(), guard))
         .with_state(w)
         .merge(auth.routes())
         .route_service("/guilds/{guild}", dashboard.clone())
         .route_service("/guilds/{guild}/plugins/{plugin}", dashboard.clone())
         .route_service("/registry", dashboard)
-        .fallback_service(ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/web")))
+        .fallback_service(ServeDir::new(web_dir))
         .layer(middleware::from_fn(response_headers))
 }
 

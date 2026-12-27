@@ -124,8 +124,11 @@ def main():
     key = secrets.token_hex(32)
     publish = secrets.token_hex(32)
 
-    def start(*command, **env):
-        child = subprocess.Popen([BINARY, *command], env=env, stderr=subprocess.PIPE, text=True)
+    def start(server, *command, **env):
+        child = subprocess.Popen(
+            [BINARY.with_name("nelfie-" + server), "--config", root / f"{server}.toml", *command],
+            env=env, stderr=subprocess.PIPE, text=True,
+        )
         processes.append(child)
         return child
 
@@ -171,10 +174,12 @@ def main():
                 approvals.append(dict(registry=REGISTRY + "/", publisher="nelfie", digest=digest))
             approved = root / "approvals.json"
             approved.write_text(json.dumps(approvals))
-            bot = start("serve", "--addr", BOT[7:], "--guild", "42", "--data", root / "bot",
+            bot = start("bot", "--addr", BOT[7:], "--guild", "42", "--data", root / "bot",
                         "--registry", REGISTRY, "--official-api", GATEWAY, "--approvals", approved,
                         NELFIE_OFFICIAL_TOKEN=key)
             line = bot.stderr.readline()
+            if line.startswith("設定ファイルを作成しました"):
+                line = bot.stderr.readline()
             login = line.strip().split()[-1]
             if not login.startswith(BOT + "/auth/login?key="):
                 raise RuntimeError(line)

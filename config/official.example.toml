@@ -1,0 +1,27 @@
+# Nelfie Official API gateway. Set NELFIE_OFFICIAL_TOKEN in the environment.
+addr = "127.0.0.1:8082"
+
+# Uncomment at least one worker URL or set VOICEVOX_URL, TYPST_URL or TEX_URL.
+# Use a loopback HTTP origin or an HTTPS origin. Environment settings take priority.
+# voicevox_url = "http://127.0.0.1:50021"
+# typst_url = "http://127.0.0.1:50022"
+# tex_url = "http://127.0.0.1:50023"
+
+# Limits per worker. Quotas apply per guild and plugin in each time window.
+[voice]
+concurrency = 4
+max_chars = 200
+quota_chars = 10000
+window_secs = 3600
+
+[typst]
+concurrency = 2
+max_chars = 6000
+quota_chars = 60000
+window_secs = 3600
+
+[tex]
+concurrency = 2
+max_chars = 6000
+quota_chars = 60000
+window_secs = 3600

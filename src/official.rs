@@ -117,6 +117,27 @@ impl Backend {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub addr: SocketAddr,
+    voicevox_url: Option<String>,
+    typst_url: Option<String>,
+    tex_url: Option<String>,
+    voice: Limits,
+    typst: Limits,
+    tex: Limits,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    concurrency: usize,
+    max_chars: usize,
+    quota_chars: usize,
+    window_secs: usize,
+}
+
 fn positive(key: &str, default: usize) -> Result<usize> {
     let n = match env::var(key) {
         Ok(s) => s.parse()?,
@@ -127,7 +148,7 @@ fn positive(key: &str, default: usize) -> Result<usize> {
     Ok(n)
 }
 
-pub async fn serve(addr: SocketAddr) -> Result<()> {
+pub async fn serve(settings: Settings) -> Result<()> {
     let token = env::var("NELFIE_OFFICIAL_TOKEN")?;
     ensure!(
         token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
@@ -137,14 +158,22 @@ pub async fn serve(addr: SocketAddr) -> Result<()> {
         token,
         operations: HashMap::new(),
     };
-    for (key, name) in [
-        ("VOICEVOX_URL", "VOICE"),
-        ("TYPST_URL", "TYPST"),
-        ("TEX_URL", "TEX"),
+    for (key, name, url, limits) in [
+        (
+            "VOICEVOX_URL",
+            "VOICE",
+            settings.voicevox_url,
+            settings.voice,
+        ),
+        ("TYPST_URL", "TYPST", settings.typst_url, settings.typst),
+        ("TEX_URL", "TEX", settings.tex_url, settings.tex),
     ] {
         let origin = match env::var(key) {
             Ok(value) => value,
-            Err(env::VarError::NotPresent) => continue,
+            Err(env::VarError::NotPresent) => match url {
+                Some(url) => url,
+                None => continue,
+            },
             Err(e) => return Err(e.into()),
         };
         let engine = Url::parse(&origin)?;
@@ -164,13 +193,13 @@ pub async fn serve(addr: SocketAddr) -> Result<()> {
         );
         let setting = |suffix: &str, default| positive(&format!("NELFIE_{name}_{suffix}"), default);
         let voice = name == "VOICE";
-        let parallel = setting("CONCURRENCY", if voice { 4 } else { 2 })?;
+        let parallel = setting("CONCURRENCY", limits.concurrency)?;
         ensure!(
             parallel <= Semaphore::MAX_PERMITS,
             "{name} concurrency too large"
         );
-        let max_chars = setting("MAX_CHARS", if voice { 200 } else { 6000 })?;
-        let quota = setting("QUOTA_CHARS", if voice { 10000 } else { 60000 })?;
+        let max_chars = setting("MAX_CHARS", limits.max_chars)?;
+        let quota = setting("QUOTA_CHARS", limits.quota_chars)?;
         ensure!(
             max_chars <= quota && (!voice || max_chars <= 4096),
             "Invalid {name} character limit"
@@ -181,7 +210,7 @@ pub async fn serve(addr: SocketAddr) -> Result<()> {
             slots: Arc::new(Semaphore::new(parallel)),
             max_chars,
             quota,
-            window: setting("WINDOW_SECS", 3600)? as u64,
+            window: setting("WINDOW_SECS", limits.window_secs)? as u64,
             started: Instant::now(),
             usage: Mutex::default(),
         });
@@ -191,7 +220,7 @@ pub async fn serve(addr: SocketAddr) -> Result<()> {
         !gateway.operations.is_empty(),
         "No official backends configured"
     );
-    axum::serve(TcpListener::bind(addr).await?, router(gateway)).await?;
+    axum::serve(TcpListener::bind(settings.addr).await?, router(gateway)).await?;
     Ok(())
 }
 

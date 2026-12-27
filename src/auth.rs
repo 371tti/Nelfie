@@ -124,6 +124,7 @@ impl Auth {
         addr: SocketAddr,
         guilds: Vec<u64>,
         local_upload: bool,
+        mut admins: Vec<u64>,
         bot: Option<&twilight_http::Client>,
     ) -> Result<Self> {
         let login = match (
@@ -185,7 +186,6 @@ impl Auth {
                 "DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI をすべて指定してください"
             ),
         };
-        let mut admins = Vec::new();
         if let Some(ids) = env::var_os("NELFIE_ADMIN_IDS") {
             for part in ids
                 .to_str()

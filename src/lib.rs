@@ -9,7 +9,8 @@ pub mod policy;
 pub mod registry;
 pub mod runtime;
 pub mod services;
-mod storage;
+pub mod settings;
+pub mod storage;
 mod wav;
 pub mod web;
 

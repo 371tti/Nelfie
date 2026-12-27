@@ -1,0 +1,12 @@
+# Nelfie Package Registry. Restart after editing.
+# Bind to loopback behind an HTTPS reverse proxy for public deployments.
+addr = "127.0.0.1:8081"
+
+# Private package archives, publisher information, reviews, votes and reports.
+# Relative paths use the working directory. Use one registry process per directory.
+data = "data/registry"
+
+# Optional credentials belong in the process environment.
+# NELFIE_REGISTRY_PUBLISHERS: JSON object mapping CLI publisher IDs to unique tokens.
+# NELFIE_REGISTRY_BOT_TOKEN: separate token for trusted Bot Servers to publish and moderate.
+# Use at least 32 random printable ASCII characters per token. Never share with plugins.

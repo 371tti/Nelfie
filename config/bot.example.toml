@@ -1,0 +1,30 @@
+# Nelfie Bot Server. Restart after editing. Paths use the working directory.
+# Local login only works on loopback. Configure Discord OAuth before exposing the UI.
+addr = "127.0.0.1:8080"
+web_dir = "web"          # Public static files only. Never put secrets here.
+data = "data/bot"        # Private guild data and the local encryption key.
+
+# Replace the example ID with your Discord guild IDs before connecting.
+guilds = [101]
+# Additional Discord user IDs allowed to enable admin mode across ALL managed guilds.
+admin_ids = []
+
+# "off" runs locally. "test" and "live" require DISCORD_BOT_TOKEN and sync commands.
+# Test mode uses private replies and removes commands on graceful shutdown.
+discord = "off"
+voice = false            # Requires Discord and the Message Content intent.
+
+# Enable direct ZIP uploads only for trusted self-hosted installations.
+allow_local = false
+max_permission_level = 3 # Maximum plugin permission level, from 0 to 3.
+
+# Optional package registry. Set NELFIE_REGISTRY_BOT_TOKEN only on trusted bots.
+# registry = "http://127.0.0.1:8081"
+
+# Official hosting only. Set both options and registry, and disable local uploads.
+# official_api = "http://127.0.0.1:8082"
+# approvals = "data/approvals.json"
+
+# Keep credentials in the process environment, never in this file.
+# OAuth: DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI
+# Official API access: NELFIE_OFFICIAL_TOKEN

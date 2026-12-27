@@ -16,9 +16,17 @@ pub fn new(path: &Path) -> Result<()> {
         .and_then(|s| s.to_str())
         .context("作成先の名前が必要です")?;
     ensure!(valid_id(name), "不正なプラグイン ID です: {name}");
-    let sdk = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("crates/sdk")
-        .canonicalize()?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize()?;
+    let parent = path.parent().unwrap().join(".").canonicalize()?;
+    let (workspace, sdk) = if parent == root.join("plugins") {
+        ensure!(
+            !matches!(name, "nelfie" | "nelfie-sdk" | "nelfie-macros"),
+            "{name} はワークスペースで使用済みです"
+        );
+        ("", "../../crates/sdk".into())
+    } else {
+        ("[workspace]\n\n", root.join("crates/sdk"))
+    };
     let sdk = toml::Value::String(
         sdk.to_str()
             .context("SDK パスが UTF-8 ではありません")?
@@ -29,9 +37,7 @@ pub fn new(path: &Path) -> Result<()> {
     fs::write(
         path.join("Cargo.toml"),
         format!(
-            r#"[workspace]
-
-[package]
+            r#"{workspace}[package]
 name = "{name}"
 version = "0.1.0"
 edition = "2024"

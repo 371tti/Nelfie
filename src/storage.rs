@@ -27,7 +27,7 @@ pub(crate) struct Storage {
     _lock: fs::File,
 }
 
-pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
