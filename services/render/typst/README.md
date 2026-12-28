@@ -15,6 +15,28 @@ services/render/target/release/nelfie-typst --host 127.0.0.1 --port 50022
 
 別の端末から `curl --fail http://127.0.0.1:50022/health` で応答を確認できる。
 
+## 公式ホストのフォント
+
+日本語に絵文字を混ぜる場合や、コードだけ等幅にする場合は、原稿の先頭でフォントを指定する。[fonts.typ](fonts.typ) をそのまま `source` に渡すと、同じ文や記号で書体を見比べられる。
+
+```typst
+#set text(lang: "ja", font: ("Noto Sans CJK JP", "Noto Color Emoji"))
+#show raw: set text(font: "UDEV Gothic 35NF")
+
+日本語に絵文字を添える 🐈 #linebreak()
+`let 答え = 6 * 7;`
+```
+
+| 用途 | フォント名の例 |
+| --- | --- |
+| ゴシック・明朝 | Noto Sans CJK JP、Noto Serif CJK JP |
+| 欧文・記号 | Noto Sans、Noto Serif、Noto Sans Mono、Noto Sans Symbols 2、Noto Sans Math、Noto Music |
+| 日本語の等幅・コード | UDEV Gothic、UDEV Gothic 35、UDEV Gothic LG、UDEV Gothic JPDOC |
+| Nerd Fonts のアイコン | UDEV Gothic NF、UDEV Gothic 35NF |
+| 絵文字 | Noto Color Emoji（カラー）、Noto Emoji（モノクロ） |
+
+セルフホストでは [Noto](https://fonts.google.com/noto)、[Noto Emoji](https://github.com/googlefonts/noto-emoji)、[UDEV Gothic v2.2.0](https://github.com/yuru7/udev-gothic/releases/tag/v2.2.0) の通常版と NF のフォントをライセンスと一緒に `/usr/local/share/fonts/nelfie/` に配置し、`fc-cache -f` を実行する。ワーカーはリクエストごとにシステムフォントを探索する。
+
 ## PNG
 
 `POST /render` は 216 ppi、余白 8pt、白背景で原稿に合わせてページの大きさを決める。日本語の組版とフォントに `lang: "ja"`、`font: ("Libertinus Serif", "Noto Serif CJK JP")` を使う。これらの既定値は原稿内の `#set` で変更できる。複数ページになる場合は HTTP 409 を返す。
