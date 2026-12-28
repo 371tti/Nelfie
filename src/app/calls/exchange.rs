@@ -153,6 +153,8 @@ impl Access {
                 .map_err(|_| UserError("添付処理が混み合っています。".into()))
         };
         Ok(Data::File(File::Attachment(Attachment {
+            redraw: None,
+            controls: vec![],
             expression: None,
             caption: None,
             filename: file.filename.clone(),

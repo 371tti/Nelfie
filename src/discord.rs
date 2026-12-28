@@ -11,6 +11,7 @@ mod expressions;
 pub(crate) mod global;
 pub(crate) mod notice;
 mod options;
+mod redraw;
 mod sync;
 pub(crate) mod voice;
 use options::arguments;
@@ -347,6 +348,20 @@ async fn respond(
     };
     let (guild, user) = (guild.get(), user.get());
     if let Some(InteractionData::MessageComponent(data)) = &interaction.data
+        && data.custom_id.starts_with("e:")
+    {
+        return redraw::respond(
+            &app,
+            &http,
+            &interaction,
+            guild,
+            user,
+            &data.custom_id,
+            data.values.first().map(String::as_str),
+        )
+        .await;
+    }
+    if let Some(InteractionData::MessageComponent(data)) = &interaction.data
         && data.custom_id.starts_with("expr:")
     {
         return expressions::confirm(&app, &http, &interaction, guild, user, &data.custom_id).await;
@@ -591,12 +606,25 @@ async fn respond(
         Reply::Attachments(mut files) => {
             let caption = chat::caption(files[0].caption.take(), subtext);
             let components = expressions::buttons(&app, guild, channel, user, &mut files);
-            update
+            let sent = update
                 .content(caption.as_deref())
                 .embeds(Some(&[]))
                 .components(Some(&components))
                 .attachments(&attachments(files))
-                .await
+                .await;
+            if sent.is_ok() && redraw::editable(&components) {
+                let http = http.clone();
+                let token = interaction.token.clone();
+                tokio::spawn(async move {
+                    redraw::expire(
+                        http.interaction(interaction.application_id)
+                            .update_response(&token)
+                            .components(Some(&[])),
+                    )
+                    .await;
+                });
+            }
+            sent
         }
         reply => {
             let (embed, components) = command_message(reply, heading.unwrap_or(&title));
@@ -873,6 +901,7 @@ mod tests {
         let data = interaction_response(Reply::Buttons {
             content: "<@42>".into(),
             buttons: vec![Control {
+                choices: Vec::new(),
                 label: "次へ".into(),
                 custom_id: "nf:1".into(),
             }],

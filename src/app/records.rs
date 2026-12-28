@@ -204,7 +204,8 @@ impl App {
             Output::Embed(_, items) | Output::Text(_, items) => std::mem::take(items),
             _ => vec![],
         };
-        if !writes && buttons.is_empty() {
+        let editing = matches!(message, Output::Attachments(files) if files.iter().any(|f|f.redraw.is_some()));
+        if !writes && buttons.is_empty() && !editing {
             return Ok((output, vec![]));
         }
         let id = &call.package.manifest.id;
@@ -268,6 +269,36 @@ impl App {
             );
         }
         let controls = plugin.issue_buttons(actor, call.channel, buttons)?;
+        // Only final attachments count. Previews discarded by Chat never get tokens.
+        if let (Output::Attachments(files), Actor::Discord(user), Some(channel)) =
+            (&mut output, actor, call.channel)
+        {
+            let mut rows = files
+                .iter()
+                .filter(|f| f.expression.is_some())
+                .count()
+                .div_ceil(5);
+            for file in files {
+                if let Some(draft) = file.redraw.take() {
+                    let owner = next
+                        .plugins
+                        .get_mut(&draft.provider)
+                        .filter(|p| p.saved.enabled && p.saved.digest == draft.digest)
+                        .context("画像の提供元が変更されました")?;
+                    owner.issue_redraw(*user, channel, file, *draft, None)?;
+                    let menus = file
+                        .controls
+                        .iter()
+                        .filter(|c| !c.choices.is_empty())
+                        .count();
+                    rows += menus + usize::from(menus < file.controls.len());
+                    ensure!(
+                        rows <= 5,
+                        UserError("操作付き画像は1回に5行までです。".into())
+                    );
+                }
+            }
+        }
         next.commit(&self.0.storage, guild)?;
         *state = next;
         Ok((output, controls))

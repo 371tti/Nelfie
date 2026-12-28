@@ -35,6 +35,10 @@ services/render/target/release/nelfie-typst --host 127.0.0.1 --port 50022
 | Nerd Fonts のアイコン | UDEV Gothic NF、UDEV Gothic 35NF |
 | 絵文字 | Noto Color Emoji（カラー）、Noto Emoji（モノクロ） |
 
+[日本語の書体見本](design-fonts.typ) は、追加した28ファミリーを同じ文で並べる原稿。漫画のセリフには GenEi Antique v6、太い見出しには Dela Gothic One、手書きには Klee One、筆文字には Yuji Boku を試せる。
+
+公式ホストは[源暎アンチック](https://okoneya.jp/font/download)の通常版とプロポーショナル版、[Google Fonts](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl) の26ファミリーを使用する。同じ構成にする場合は見本に記載されたファミリーのフォントファイルとライセンスを `/usr/local/share/fonts/nelfie-design/` に配置する。
+
 セルフホストでは [Noto](https://fonts.google.com/noto)、[Noto Emoji](https://github.com/googlefonts/noto-emoji)、[UDEV Gothic v2.2.0](https://github.com/yuru7/udev-gothic/releases/tag/v2.2.0) の通常版と NF のフォントをライセンスと一緒に `/usr/local/share/fonts/nelfie/` に配置し、`fc-cache -f` を実行する。ワーカーはリクエストごとにシステムフォントを探索する。
 
 ## PNG

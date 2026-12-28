@@ -63,6 +63,7 @@ impl App {
             };
             let id = format!("expr:{}", revision());
             controls.push(Control {
+                choices: Vec::new(),
                 label: format!("{}. {kind}「{}」をサーバーに追加", index + 1, preview.name),
                 custom_id: id.clone(),
             });
@@ -178,6 +179,7 @@ impl App {
             };
             ensure!(bytes.len() <= limit.min(max), UserError("変換結果が添付サイズの上限を超えました。".into()));
             Ok(Data::File(File::Attachment(Attachment {
+                redraw: None, controls: vec![],
                 caption: Some("プレビューです。サーバーに追加するには、依頼した本人が 5 分以内にボタンを押してください。".into()),
                 expression: Some(preview),
                 filename: filename.into(),

@@ -297,6 +297,7 @@ Nelfie のルートで `cargo doc --locked -p nelfie-sdk --no-deps --open` を�
 |---|---|---|
 | `discord.message.menu` | ルートコマンドの必須文字列引数 `message_id` | Discord のメッセージメニューで選択した ID。ほかの引数は任意にする |
 | `discord.message` | `ctx.discord_message(id, Avatar::Grayscale)?` | 実行チャンネルの指定投稿と発言者 |
+| `discord.message` | `ctx.discord_messages(&ids, Avatar::Grayscale)?` | 同じチャンネルの重複しない投稿1〜6件を時系列で取得。一括取得は1回まで |
 | `discord.profile` | `ctx.discord_profile(id, Avatar::Color)?` | 現在の Guild のメンバー名とアイコン。名前だけなら `Avatar::None` |
 | `discord.files` | `ctx.uploads(true)?` | 呼び出し元・返信元の添付。false なら画像入力用の PNG、JPEG、WebP を除く |
 | `files.exchange` | `put_file`、`read_file`、`file_ref`、`export_file` | 作成・受領したバイナリの読み書きと添付 |
@@ -314,3 +315,16 @@ ctx.call("typst/document@2.render", &serde_json::json!({
 受け手は JSON Schema の文字列に `"format":"nelfie-file"` を付けます。画像専用の入力は `nelfie-image` です。`properties` と `items` の入れ子にも対応します。参照は指定した引数を受け取った呼び出し先だけに渡ります。`ctx.read_file(&id)?` がバイト列を返します。戻り値は `output = "file"` とし、`ctx.export_file(&id)` で返します。呼び出し側は `ApiOutput::Attachment` を `ctx.file_ref(&file)?` で再利用できます。
 
 ファイルは1件4 MiB、実行ごとに16件・合計16 MiB、読み取り16回まで。一般ファイルの参照は実行終了時に失効します。画像の会話履歴は従来の期限に従います。Typst へ送る際は Core が参照を解決し、[CBOR の文書](../services/render/typst/README.md)に変換します。アバター URL や Discord の署名付き URL はプラグインに渡しません。
+
+## 添付画像の再描画
+
+[Quote の実装](../plugins/quote/src/lib.rs)では、同じプラグインの PNG を返す API に対して次の操作を登録します。
+
+```rust
+ctx.redraw_button("白背景", "quote/card@2.render", &white_card)?;
+ctx.redraw_select("書体", "quote/card@2.render", "font", &card)?;
+```
+
+ボタンには変更後の入力、選択メニューには現在の入力と変更するフィールド名を指定します。選択肢は入力スキーマの文字列 `enum` から取得します（1〜25件）。操作の状態には投稿 ID や設定値を渡します。実行中のファイル参照は次の呼び出しに持ち越せません。
+
+Chat が最終回答に選んだ画像にも操作が付きます。元のチャンネルで依頼者が操作すると Core が API を再実行し、該当する添付だけを置き換えます。元の生成から5分で失効します。再描画を繰り返しても期限は延びません。

@@ -1,8 +1,8 @@
 [package]
 name = "quote"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "メッセージメニューや /quote で、投稿と発言者のアイコンを一枚の引用画像にします。Typst が必要です。"
+description = "発言や複数人の会話を一枚の画像に。漫画風・虹色・書体・背景をボタンで切り替えられます。Typst が必要です。"
 
 [lib]
 crate-type = ["cdylib"]

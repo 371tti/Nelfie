@@ -14,12 +14,19 @@ pub(super) fn buttons(
     user: u64,
     files: &mut [Attachment],
 ) -> Vec<Component> {
-    let controls = app.expression_controls(guild, channel, user, files);
-    if controls.is_empty() {
-        vec![]
-    } else {
-        button_row(controls)
+    let mut rows = Vec::new();
+    for file in &mut *files {
+        if !file.controls.is_empty() {
+            rows.extend(super::redraw::rows(std::mem::take(&mut file.controls)));
+        }
     }
+    let mut controls = app.expression_controls(guild, channel, user, files);
+    while !controls.is_empty() {
+        rows.extend(button_row(
+            controls.drain(..controls.len().min(5)).collect(),
+        ));
+    }
+    rows
 }
 
 fn allowed(permissions: Option<Permissions>) -> bool {

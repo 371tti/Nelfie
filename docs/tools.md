@@ -21,7 +21,8 @@
 
 | 提供元と操作 | 受け渡すもの |
 |---|---|
-| [quote/card@1.render](../plugins/quote/src/lib.rs) | このチャンネルの投稿 ID からモノクロの引用画像を作成する |
+| [quote/card@2.render](../plugins/quote/src/lib.rs) | 同じチャンネルの投稿1〜6件から編集可能な引用画像・漫画を作成する |
+| [typst-skill/guide@1.read](../plugins/typst-skill/src/lib.rs) | 目的に合わせた組版手順・実行例・確認点を読む |
 | [quote/discord@1.message](../plugins/quote/src/lib.rs) | このチャンネルの投稿の本文と発言者を読む |
 | [quote/discord@1.profile](../plugins/quote/src/lib.rs) | Guild メンバーの表示名とユーザー名を取得する |
 | [quote/discord@1.avatar](../plugins/quote/src/lib.rs) | Guild メンバーのアイコンを PNG で返す |
@@ -97,9 +98,14 @@ Chat は継続データの内容を解釈せず、次の入力に `"continuation
 
 ## Quote とファイルの連携
 
-1. Typst 0.2.0 を有効にし、Quote の必須 API `typst/document@2` の提供元に選びます。
-2. Discord の投稿メニューで **アプリ → Quote** を選ぶか、同じチャンネルで `/quote message_id:` に ID または投稿リンクを指定します。元の本文を改変せずに画像化します。本文は800文字・24行以内です。
-3. Chat 0.8.0 の任意 API で、引用画像だけなら `quote/card@1.render` を許可します。投稿への返信で「この投稿を引用画像にして」と依頼できます。本文の読み取り、メンバー情報、アイコンはそれぞれ別に許可します。
-4. アイコンを加工するには `quote/discord@1.avatar` と `typst/document@2.render` を許可します。「この人のアイコンを使って名札を作って」のように対象のメンションを添えます。
+1. Typst 0.2.0 を有効にし、Quote 0.2.0 の必須 API `typst/document@2` の提供元に選びます。
+2. Chat の任意 API で `quote/card@2.render` を許可します。会話への返信で「このやりとりを最後の3件で漫画にして」と依頼すると、Chat が元の投稿 ID を選び、Quote が同じチャンネルから取得して時系列で組みます。旧バージョンの許可は引き継ぎません。
+3. 手動の場合は投稿の **アプリ → Quote** または `/quote message_id:` を使います。会話なら `/quote-chat messages:` に ID かリンクを空白またはカンマで区切って2〜6件指定します。本文は合計800文字・24行以内です。
+4. 生成から5分間、依頼者だけが背景・文字色・虹色・漫画風・書体を変更できます。再描画のたびに元の投稿を読み直します。短い日本語のセリフは縦書き、長文・改行・英数字を含む発言は横書きです。
+5. 作り方も参照させる場合は Typst Skill を有効にして `typst-skill/guide@1.read` を許可します。自由な組版は `typst/document@2.render`、投稿本文・メンバー名・アイコンの取得は `quote/discord@1` の各操作を個別に許可します。
+
+### スキルを提供する
+
+[Typst Skill](../plugins/typst-skill/src/lib.rs) は、ほかのプラグインと同じ `discoverable` API を使います。Chat に見せる説明には、いつ使うかと選べるトピックを書きます。呼び出されたときだけ、選んだトピックの手順・原稿例・確認点を返します。例えば `{"topic":"quote"}` は引用の組み方、`{"topic":"fonts"}` は書体選びを案内します。ガイドの参照だけでは、Discord の投稿や添付の読み取り、描画 API の実行は許可されません。
 
 Chat は画像に `image1`、その他のファイルに `file1` などのラベルを割り当てます。画像は推論先に送信し、一般ファイルは名前・形式・サイズとラベルを提示します。ツールがファイルを読み、その内容や描画結果を推論先に返すことがあります。再利用できるのはその質問の処理中だけです。提供元を更新した場合は任意 API を再許可してください。

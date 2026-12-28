@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "quote"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nelfie-sdk",
  "serde",
@@ -5570,6 +5570,15 @@ name = "typst"
 version = "0.2.0"
 dependencies = [
  "nelfie-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "typst-skill"
+version = "0.1.0"
+dependencies = [
+ "nelfie-sdk",
+ "serde",
  "serde_json",
 ]
 

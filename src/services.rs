@@ -28,7 +28,15 @@ pub struct Services {
     files: Arc<Semaphore>,
 }
 
+pub(crate) struct Redraw {
+    pub provider: String,
+    pub digest: String,
+    pub buttons: Vec<crate::runtime::Button>,
+}
+
 pub struct Attachment {
+    pub(crate) redraw: Option<Box<Redraw>>,
+    pub(crate) controls: Vec<crate::app::Control>,
     pub(crate) expression: Option<crate::app::expressions::Preview>,
     pub caption: Option<String>,
     pub filename: String,
@@ -301,6 +309,8 @@ impl Services {
             let bytes = body(response, max_file.min(MAX_FILE)).await?;
             ensure!(!bytes.is_empty(), "添付が空です");
             Ok(Data::File(File::Attachment(Attachment {
+                redraw: None,
+                controls: vec![],
                 expression: None,
                 caption: None,
                 filename: filename.clone(),

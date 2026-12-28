@@ -43,6 +43,37 @@ fn monochrome(bytes: Vec<u8>) -> Result<Vec<u8>> {
     Ok(png.into_inner())
 }
 
+async fn fetch_message(
+    http: &twilight_http::Client,
+    guild: u64,
+    channel: u64,
+    id: u64,
+) -> Result<twilight_model::channel::Message> {
+    use twilight_model::channel::message::MessageFlags;
+    let message = http
+        .message(Id::new(channel), Id::new(id))
+        .await
+        .map_err(|_| {
+            UserError(
+                "このチャンネルで投稿を取得できません。ID と履歴の閲覧権限を確認してください。"
+                    .into(),
+            )
+        })?
+        .model()
+        .await?;
+    ensure!(
+        message.id.get() == id
+            && message.channel_id.get() == channel
+            && message.guild_id.is_none_or(|g| g.get() == guild)
+            && message.webhook_id.is_none()
+            && !message
+                .flags
+                .is_some_and(|f| f.contains(MessageFlags::EPHEMERAL)),
+        UserError("この投稿は参照できません。".into())
+    );
+    Ok(message)
+}
+
 impl Access {
     async fn profile(
         &self,
@@ -128,43 +159,69 @@ impl Access {
             .http
             .as_ref()
             .context(UserError("Discord 内で実行してください。".into()))?;
-        let arg = if op == policy::MESSAGE {
-            "message_id"
-        } else {
-            "user_id"
+        let parse = |v: &Value| {
+            v.as_str()
+                .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|n| *n != 0)
+                .context(UserError("Discord の ID を数字で指定してください。".into()))
         };
-        let id = args[arg]
-            .as_str()
-            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|n| *n != 0)
-            .context(UserError("Discord の ID を数字で指定してください。".into()))?;
         let result = if op == policy::MESSAGE {
-            let channel = self.channel.context("チャンネルがありません")?;
-            let message=http.message(Id::new(channel),Id::new(id)).await
-                .map_err(|_|UserError("このチャンネルで投稿を取得できません。ID と履歴の閲覧権限を確認してください。".into()))?.model().await?;
+            let batch = args.get("message_ids");
+            let mut ids = if let Some(value) = batch {
+                let list = value
+                    .as_array()
+                    .filter(|v| (1..=6).contains(&v.len()))
+                    .context(UserError("投稿は1〜6件を選択してください。".into()))?;
+                ensure!(
+                    !self
+                        .batch_read
+                        .swap(true, std::sync::atomic::Ordering::Relaxed),
+                    UserError("投稿の一括取得は1回までです。".into())
+                );
+                list.iter().map(parse).collect::<Result<Vec<_>>>()?
+            } else {
+                vec![parse(&args["message_id"])?]
+            };
+            ids.sort_unstable();
             ensure!(
-                message.id.get() == id
-                    && message.channel_id.get() == channel
-                    && message.guild_id.is_none_or(|g| g.get() == self.guild)
-                    && message.webhook_id.is_none()
-                    && !message
-                        .flags
-                        .is_some_and(|f| f
-                            .contains(twilight_model::channel::message::MessageFlags::EPHEMERAL)),
-                UserError("この投稿は参照できません。".into())
+                !ids.windows(2).any(|pair| pair[0] == pair[1]),
+                UserError("同じ投稿を複数回指定できません。".into())
             );
-            let member = message.member.as_ref();
-            let author = self
-                .profile(
-                    &message.author,
-                    member.and_then(|m| m.nick.as_deref()),
-                    member.and_then(|m| m.avatar),
-                    &args["avatar"],
-                )
+            let channel = self.channel.context("チャンネルがありません")?;
+            use futures_util::{StreamExt, TryStreamExt, stream};
+            let messages: Vec<_> = stream::iter(ids)
+                .map(|id| fetch_message(http, self.guild, channel, id))
+                .buffered(3)
+                .try_collect()
                 .await?;
-            json!({"id":message.id.to_string(),"content":message.content,"author":author})
+            let mut authors = std::collections::BTreeMap::new();
+            let mut posts = Vec::new();
+            for message in messages {
+                let member = message.member.as_ref();
+                let author = match authors.entry(message.author.id) {
+                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(e) => e.insert(
+                        self.profile(
+                            &message.author,
+                            member.and_then(|m| m.nick.as_deref()),
+                            member.and_then(|m| m.avatar),
+                            &args["avatar"],
+                        )
+                        .await?,
+                    ),
+                };
+                posts.push(
+                    json!({"id":message.id.to_string(),"content":message.content,"author":author}),
+                );
+            }
+            if batch.is_some() {
+                Value::Array(posts)
+            } else {
+                posts.pop().unwrap()
+            }
         } else {
+            let id = parse(&args["user_id"])?;
             let member = http
                 .guild_member(Id::new(self.guild), Id::new(id))
                 .await
@@ -184,100 +241,5 @@ impl Access {
             .await?
         };
         Ok(Data::Json(result.to_string()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{
-        Reply,
-        app::{Origin, Turn, testing::official},
-    };
-    use anyhow::Result;
-    use axum::{
-        Json, Router,
-        body::Bytes,
-        routing::{get, post},
-    };
-    use serde_json::{Value, json};
-    use std::sync::Arc;
-
-    #[tokio::test]
-    #[ignore = "requires the Rust wasm32-unknown-unknown target"]
-    async fn quote_passes_user_text_as_data_and_scopes_the_lookup() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let origin = format!("http://{addr}");
-        let (send, mut receive) = tokio::sync::mpsc::channel(1);
-        let router=Router::new()
-          .route("/api/v10/channels/10/messages/77",get(async || Json(json!({
-              "id":"77","guild_id":"42","channel_id":"10","type":0,
-              "author":{"id":"100","username":"sora","discriminator":"0","global_name":"そら"},
-              "content":"#panic(123)\n雨のち晴れ","timestamp":"2026-01-01T00:00:00.000000+00:00","tts":false,
-              "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false
-          }))))
-          .route("/embed/avatars/0.png",get(async || include_bytes!("../../../web/nelfie.png").as_slice()))
-          .route("/v1/operations",get(async ||Json(json!({
-              "official.typst.render":{"description":"png","media":"image/png","filename":"document.png"},
-              "official.typst.pdf":{"description":"pdf","media":"application/pdf","filename":"document.pdf"}
-          }))))
-          .route("/v1/call/official.typst.render",post(move |bytes:Bytes|{
-              let send=send.clone();
-              async move {send.send(bytes).await.unwrap();([("content-type","image/png")],b"\x89PNG\r\n\x1a\n".as_slice())}
-          }));
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let (mut app, _) = official(dir.path(), &origin, &["typst", "quote"]).await?;
-        Arc::get_mut(&mut app.0).unwrap().avatar_origin = origin.parse()?;
-        let commands = app.discord_commands(42);
-        let (menu, source) = commands
-            .iter()
-            .find(|(cmd, _)| cmd.name == "Quote")
-            .unwrap();
-        assert_eq!(
-            menu.kind,
-            twilight_model::application::command::CommandType::Message
-        );
-        let http = twilight_http::Client::builder()
-            .proxy(addr.to_string(), true)
-            .ratelimiter(None)
-            .build();
-        let turn = Turn {
-            http: Some(Arc::new(http)),
-            ..Turn::default()
-        };
-        let origin = Origin::Discord {
-            user: 2,
-            channel: 10,
-            can_manage: false,
-            source,
-            elapsed: 1,
-            attachment_limit: 1 << 20,
-        };
-        let reply = app
-            .run_turn(
-                42,
-                origin,
-                "quote",
-                [("message_id".into(), "77".into())].into(),
-                Some(turn),
-            )
-            .await?;
-        assert!(matches!(reply, Reply::Attachments(_)));
-        let data = receive.try_recv()?;
-        let doc = nelfie_document::Document::decode(&data).unwrap();
-        assert!(!doc.source.contains("#panic"));
-        let get = |name| &doc.files.iter().find(|a| a.path == name).unwrap().data;
-        let text: Value = serde_json::from_slice(get("quote.json"))?;
-        assert_eq!(
-            text,
-            json!({"username":"sora","display":"そら","content":"#panic(123)\n雨のち晴れ"})
-        );
-        assert!(
-            !image::load_from_memory(get("avatar.png"))?
-                .color()
-                .has_color()
-        );
-        Ok(())
     }
 }

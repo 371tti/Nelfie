@@ -312,7 +312,7 @@ pub(super) async fn respond(
             (None, vec![notice::error(text)])
         }
     };
-    send(
+    let sent = send(
         http,
         channel,
         message.id,
@@ -322,6 +322,12 @@ pub(super) async fn respond(
         &media,
     )
     .await?;
+    if super::redraw::editable(&media.controls) {
+        let http = http.clone();
+        tokio::spawn(async move {
+            super::redraw::expire(http.update_message(channel, sent).components(Some(&[]))).await;
+        });
+    }
     // A progress message may have been edited in place. Speak the final body once.
     if let Some(body) = text
         .as_deref()

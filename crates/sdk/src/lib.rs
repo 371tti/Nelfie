@@ -296,6 +296,41 @@ impl Context {
             &serde_json::json!({"message_id":id,"avatar":avatar}),
         )
     }
+    /// Resolve up to six messages from the current channel, ordered by Discord ID.
+    pub fn discord_messages(
+        &self,
+        ids: &[String],
+        avatar: Avatar,
+    ) -> Result<Vec<DiscordMessage>, String> {
+        self.json(
+            "discord.message",
+            &serde_json::json!({"message_ids":ids,"avatar":avatar}),
+        )
+    }
+
+    /// Re-run this plugin's file API with the new arguments when the author
+    /// clicks. Only the final delivered file gets controls, for five minutes.
+    pub fn redraw_button(
+        &self,
+        label: &str,
+        operation: &str,
+        input: &impl serde::Serialize,
+    ) -> Result<(), String> {
+        let state = serde_json::to_string(input).map_err(|e| e.to_string())?;
+        interactions::add_button(&Button::new(label, operation, 300).state(state).0)
+    }
+
+    /// Offer the string enum from one field in the operation's input schema.
+    pub fn redraw_select(
+        &self,
+        label: &str,
+        operation: &str,
+        field: &str,
+        input: &impl serde::Serialize,
+    ) -> Result<(), String> {
+        self.redraw_button(label, &format!("{operation}#{field}"), input)
+    }
+
     pub fn discord_profile(&self, id: &str, avatar: Avatar) -> Result<DiscordProfile, String> {
         self.json(
             "discord.profile",

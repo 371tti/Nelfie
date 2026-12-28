@@ -318,6 +318,56 @@ fn guest_error(host: &mut Host, message: String) -> anyhow::Error {
     anyhow::Error::msg(message)
 }
 
+impl Host {
+    // Preserve the original provider across nested calls and Chat draft selection.
+    fn take_output(
+        &mut self,
+        file: Resource<File>,
+        package: &crate::package::Package,
+        operation: Option<&str>,
+    ) -> Result<File> {
+        let mut output = self.files.delete(file)?;
+        if !self.buttons.is_empty() {
+            let File::Attachment(image) = &mut output else {
+                anyhow::bail!("音声は再描画できません")
+            };
+            ensure!(
+                image.media == "image/png" && image.expression.is_none() && image.redraw.is_none(),
+                "編集できるのは通常の PNG だけです"
+            );
+            let name = self.buttons[0].action.split('#').next().unwrap();
+            let op = package
+                .manifest
+                .provides
+                .iter()
+                .find(|op| op.name == name && op.output == Kind::File)
+                .context("再描画には自分のファイル API が必要です")?;
+            ensure!(
+                operation.is_none_or(|n| n == name)
+                    && op.uses.iter().all(|s| self.allowed.contains(s)),
+                "再描画で別の API や追加権限を指定できません"
+            );
+            for b in &self.buttons {
+                ensure!(
+                    !b.everyone
+                        && b.ttl_seconds == 300
+                        && b.action.split('#').next() == Some(name)
+                        && package.validators[name]
+                            .input
+                            .is_valid(&serde_json::from_str(&b.state)?),
+                    "再描画の操作または引数が不正です"
+                );
+            }
+            image.redraw = Some(Box::new(crate::services::Redraw {
+                provider: package.manifest.id.clone(),
+                digest: package.digest.clone(),
+                buttons: std::mem::take(&mut self.buttons),
+            }));
+        }
+        Ok(output)
+    }
+}
+
 impl services::HostFile for Host {
     fn drop(&mut self, file: Resource<File>) -> wasmtime::Result<()> {
         self.files.delete(file)?;
@@ -715,9 +765,11 @@ impl Runtime {
                 );
                 Ok(Data::Json(value))
             }
-            (Kind::File, services::Output::Attachment(file)) => {
-                Ok(Data::File(store.data_mut().files.delete(file)?))
-            }
+            (Kind::File, services::Output::Attachment(file)) => Ok(Data::File(
+                store
+                    .data_mut()
+                    .take_output(file, package, Some(&op.name))?,
+            )),
             _ => anyhow::bail!("連携先の応答形式が宣言と一致しません"),
         }
     }
@@ -945,11 +997,7 @@ impl Runtime {
                 Ok(Output::Text(text, std::mem::take(&mut host.buttons)))
             }
             CommandResponse::Attachment(file) => {
-                ensure!(
-                    host.buttons.is_empty(),
-                    "ボタンはテキスト応答でのみ使えます"
-                );
-                Ok(match host.files.delete(file)? {
+                Ok(match host.take_output(file, package, None)? {
                     File::Attachment(file) => Output::Attachments(vec![file]),
                     File::Playback(audio) => Output::Playback(audio),
                 })

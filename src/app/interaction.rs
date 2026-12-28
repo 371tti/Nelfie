@@ -1,11 +1,15 @@
-use super::{App, Installed, Invocation, revision};
+use super::{Access, App, Installed, Invocation, Turn, revision};
+use crate::services::{Attachment, Data, Destination, File, Redraw, UserError};
 use crate::{Command, Reply, config::Values, runtime::Button};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Serialize)]
 pub struct Control {
+    #[serde(skip)]
+    pub(crate) choices: Vec<String>,
     pub label: String,
     pub custom_id: String,
 }
@@ -97,6 +101,7 @@ impl Installed {
                     submit: false,
                 })?;
                 Ok(Control {
+                    choices: Vec::new(),
                     label: button.label,
                     custom_id,
                 })
@@ -104,14 +109,86 @@ impl Installed {
             .collect()
     }
 
-    fn issue(&mut self, item: Pending) -> Result<String> {
+    // One immutable set of choices per image. The short opaque ID also
+    // identifies its attachment if the message contains other tool results.
+    pub(super) fn issue_redraw(
+        &mut self,
+        user: u64,
+        channel: u64,
+        file: &mut Attachment,
+        draft: Redraw,
+        deadline: Option<u64>,
+    ) -> Result<String> {
+        let now = now_ms();
+        self.saved.pending.retain(|_, p| p.expires_ms > now);
+        let expires_ms = deadline.unwrap_or(now + 300_000);
+        ensure!(
+            expires_ms > now,
+            InteractionDenied("画像を編集できる時間が過ぎました。")
+        );
+        let token = revision()[..28].to_string();
+        let action = draft.buttons[0]
+            .action
+            .split('#')
+            .next()
+            .unwrap()
+            .to_string();
+        let op = self
+            .package
+            .manifest
+            .provides
+            .iter()
+            .find(|o| o.name == action)
+            .context("再描画 API がありません")?;
+        let mut actions = vec![];
+        for (i, b) in draft.buttons.into_iter().enumerate() {
+            let field = b.action.split_once('#').map(|(_, key)| key.to_string());
+            let mut choices = Vec::new();
+            if let Some(key) = &field {
+                choices = serde_json::from_value(op.parameters["properties"][key]["enum"].clone())?;
+                ensure!(
+                    (1..=25).contains(&choices.len())
+                        && choices
+                            .iter()
+                            .all(|s: &String| !s.trim().is_empty()
+                                && s.encode_utf16().count() <= 100),
+                    "再描画の選択肢が不正です"
+                );
+            }
+            actions.push((b.state, field));
+            file.controls.push(Control {
+                choices,
+                label: b.label,
+                custom_id: format!("e:{}:{token}:{i}", draft.provider),
+            });
+        }
+        let item = Pending {
+            action,
+            state: serde_json::to_string(&actions)?,
+            expires_ms,
+            channel: Some(channel),
+            actor: Actor::Discord(user),
+            everyone: false,
+            submit: false,
+        };
+        self.reserve(token.clone(), item)?;
+        file.filename = format!("image-{token}.png");
+        Ok(token)
+    }
+
+    fn reserve(&mut self, token: String, item: Pending) -> Result<()> {
         ensure!(
             self.saved.pending.len() < 1024,
             InteractionDenied("操作数の上限に達しました。時間を置いてからお試しください。")
         );
+        self.saved.pending.insert(token, item);
+        Ok(())
+    }
+
+    fn issue(&mut self, item: Pending) -> Result<String> {
         let token = revision();
         let custom_id = format!("nf:{}:{token}", self.package.manifest.id);
-        self.saved.pending.insert(token, item);
+        self.reserve(token, item)?;
         Ok(custom_id)
     }
 }
@@ -232,5 +309,170 @@ impl App {
             Step::Open(form) => Ok(form),
             Step::Run(call, args) => self.invoke(guild, *call, caller, args, None, 0).await,
         }
+    }
+}
+
+pub(crate) struct RedrawTicket {
+    provider: String,
+    revision: String,
+    token: String,
+    previous: Pending,
+    replacement: Option<String>,
+}
+
+impl RedrawTicket {
+    pub(crate) fn filename(&self) -> String {
+        format!("image-{}.png", self.token)
+    }
+
+    // If Discord refused the PATCH, the visible buttons still name the old state.
+    pub(crate) async fn restore(self, app: &App, guild: u64) -> Result<()> {
+        app.controls(guild, self.provider, move |plugin, now| {
+            if self.revision == plugin.revision && self.previous.expires_ms > now {
+                if let Some(token) = self.replacement {
+                    ensure!(
+                        plugin.saved.pending.remove(&token).is_some(),
+                        "画像が更新されました"
+                    );
+                }
+                plugin.reserve(self.token, self.previous)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+impl App {
+    // Replay only the operation and arguments staged by the image provider,
+    // under that provider's installation, even when Chat delivered the file.
+    pub(crate) async fn redraw(
+        &self,
+        guild: u64,
+        channel: u64,
+        user: u64,
+        (custom_id, selection): (&str, Option<&str>),
+        http: Arc<twilight_http::Client>,
+        limit: usize,
+    ) -> Result<(RedrawTicket, Attachment)> {
+        let mut parts = custom_id
+            .strip_prefix("e:")
+            .context("操作 ID が不正です")?
+            .splitn(3, ':');
+        let id = parts.next().unwrap();
+        let token = parts.next().context("操作 ID が不正です")?.to_string();
+        let index = parts
+            .next()
+            .context("操作 ID が不正です")?
+            .parse::<usize>()?;
+        let expired =
+            || InteractionDenied("画像の編集は終了しています。必要ならもう一度生成してください。");
+        let (mut call, op, input, deadline) = {
+            let state = self.guild(guild)?;
+            let plugin = state
+                .plugins
+                .get(id)
+                .filter(|p| p.saved.enabled)
+                .context(expired())?;
+            let item = plugin
+                .saved
+                .pending
+                .get(&token)
+                .filter(|p| p.expires_ms > now_ms())
+                .context(expired())?;
+            ensure!(
+                item.channel == Some(channel) && item.actor == Actor::Discord(user),
+                InteractionDenied("画像を依頼した本人だけが元のチャンネルで変更できます。")
+            );
+            let op = plugin
+                .package
+                .manifest
+                .provides
+                .iter()
+                .find(|o| o.name == item.action && o.output == crate::runtime::Kind::File)
+                .context(expired())?
+                .clone();
+            let (mut args, field) =
+                serde_json::from_str::<Vec<(String, Option<String>)>>(&item.state)?
+                    .into_iter()
+                    .nth(index)
+                    .context(expired())?;
+            match (field, selection) {
+                (None, None) => {}
+                (Some(field), Some(choice)) => {
+                    let mut values: serde_json::Value = serde_json::from_str(&args)?;
+                    values[field] = choice.into();
+                    ensure!(
+                        plugin.package.validators[&op.name].input.is_valid(&values),
+                        InteractionDenied("指定の選択肢はありません。")
+                    );
+                    args = values.to_string();
+                }
+                _ => return Err(InteractionDenied("選択肢を確認してください。").into()),
+            }
+            let mut call = Invocation::new(
+                plugin,
+                Command {
+                    name: op.name.clone(),
+                    uses: op.uses.clone(),
+                    arguments: vec![],
+                    private: false,
+                    description: String::new(),
+                },
+                String::new(),
+            );
+            call.channel = Some(channel);
+            call.turn = Some(Arc::new(Turn {
+                http: Some(http),
+                ..Default::default()
+            }));
+            (call, op, args, item.expires_ms)
+        };
+        let _permits = self.admit(guild, &call.slots, &op.uses)?;
+        let access = Access::new(
+            self,
+            guild,
+            &call,
+            &Actor::Discord(user),
+            Destination::Attachment(limit.min(crate::services::MAX_FILE)),
+            false,
+        )
+        .context("再描画の実行権限がありません")?;
+        let run = self
+            .0
+            .runtime
+            .provide(&call.package, &op, &input, call.settings, access);
+        let output = tokio::select! {
+            _=call.changed.changed()=>return Err(expired().into()),
+            r=tokio::time::timeout(std::time::Duration::from_secs(40),run)=>r.map_err(|_| UserError("再描画がタイムアウトしました。".into()))??,
+        };
+        let Data::File(File::Attachment(mut file)) = output else {
+            anyhow::bail!("再描画の応答が不正です")
+        };
+        self.controls(guild, id.to_owned(), move |plugin, _| {
+            ensure!(plugin.revision == call.revision, expired());
+            let previous = plugin.saved.pending.remove(&token).context(expired())?;
+            let replacement = if let Some(next) = file.redraw.take() {
+                ensure!(
+                    next.provider == plugin.package.manifest.id
+                        && next.digest == plugin.saved.digest,
+                    "画像の提供元が変更されました"
+                );
+                Some(plugin.issue_redraw(user, channel, &mut file, *next, Some(deadline))?)
+            } else {
+                None
+            };
+            Ok((
+                RedrawTicket {
+                    provider: plugin.package.manifest.id.clone(),
+                    revision: call.revision,
+                    token,
+                    previous,
+                    replacement,
+                },
+                file,
+            ))
+        })
+        .await
     }
 }

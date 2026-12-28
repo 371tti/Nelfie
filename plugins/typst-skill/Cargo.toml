@@ -1,0 +1,13 @@
+[package]
+name = "typst-skill"
+version = "0.1.0"
+edition = "2024"
+description = "Chat に Typst の組版、フォント、引用画像、添付と図解の作例を提供します。描画や投稿の読み取りは別途許可が必要です。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

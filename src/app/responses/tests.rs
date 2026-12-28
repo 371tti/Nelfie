@@ -1465,3 +1465,254 @@ async fn ordinary_channel_posts_keep_only_opaque_images_and_do_not_invoke_ai() -
     assert!(!app.collects_history(42, 10)?);
     Ok(())
 }
+
+#[cfg(test)]
+mod quote {
+    use crate::{
+        Reply,
+        app::{Origin, Turn, testing::official},
+    };
+    use anyhow::Result;
+    use axum::{
+        Json, Router,
+        body::Bytes,
+        routing::{get, post},
+    };
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    #[ignore = "requires the Rust wasm32-unknown-unknown target"]
+    async fn quote_passes_user_text_as_data_and_scopes_the_lookup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let origin = format!("http://{addr}");
+        let (send, mut receive) = tokio::sync::mpsc::channel(1);
+        let router=Router::new()
+          .route("/api/v10/channels/10/messages/{id}",get(async |axum::extract::Path(id):axum::extract::Path<String>| Json(json!({
+              "id":id,"guild_id":"42","channel_id":"10","type":0,
+              "author":{"id":if id=="78"{"101"}else{"100"},"username":"sora","discriminator":"0","global_name":"そら"},
+              "content":"#panic(123)\n雨のち晴れ","timestamp":"2026-01-01T00:00:00.000000+00:00","tts":false,
+              "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false
+          }))))
+          .route("/v1/responses",post(async |Json(body):Json<Value>| {
+              let last=body["input"].as_array().unwrap().last().unwrap();
+              let tool=|name:&str,args:Value,key:&str|{
+                  let t=body["tools"].as_array().unwrap().iter().find(|t|t["name"].as_str().unwrap().ends_with(name)).unwrap();
+                  json!({"type":"function_call","name":t["name"],"arguments":args.to_string(),"call_id":key})
+              };
+              let output=match last["call_id"].as_str(){
+                  None=>tool("typst-skill_guide_1_read",json!({"topic":"quote"}),"guide"),
+                  Some("guide")=>{
+                      assert!(last["output"].as_str().unwrap().contains("quote/card@2.render"));
+                      tool("quote_card_2_render",json!({"message_ids":["79","77","78"],"manga":true}),"draw")
+                  }
+                  Some("draw")=>{
+                      assert_eq!(last["output"][1]["type"],"input_image","{last}");
+                      json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"漫画にしました"}]})
+                  }
+                  _=>panic!()
+              };
+              Json(json!({"status":"completed","output":[output]}))
+          }))
+          .route("/embed/avatars/0.png",get(async || include_bytes!("../../../web/nelfie.png").as_slice()))
+          .route("/v1/operations",get(async ||Json(json!({
+              "official.typst.render":{"description":"png","media":"image/png","filename":"document.png"},
+              "official.typst.pdf":{"description":"pdf","media":"application/pdf","filename":"document.pdf"}
+          }))))
+          .route("/v1/call/official.typst.render",post(move |bytes:Bytes|{
+              let send=send.clone();
+              async move {send.send(bytes).await.unwrap();([("content-type","image/png")],include_bytes!("../../../web/nelfie.png").as_slice())}
+          }));
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (mut app, mut grants) = official(
+            dir.path(),
+            &origin,
+            &["typst", "quote", "typst-skill", "openai-provider", "chat"],
+        )
+        .await?;
+        Arc::get_mut(&mut app.0).unwrap().responses.endpoint =
+            format!("{origin}/v1/responses").parse()?;
+        Arc::get_mut(&mut app.0).unwrap().avatar_origin = origin.parse()?;
+        let commands = app.discord_commands(42);
+        let (menu, source) = commands
+            .iter()
+            .find(|(cmd, _)| cmd.name == "Quote")
+            .unwrap();
+        assert_eq!(
+            menu.kind,
+            twilight_model::application::command::CommandType::Message
+        );
+        let http = twilight_http::Client::builder()
+            .proxy(addr.to_string(), true)
+            .ratelimiter(None)
+            .build();
+        let http = Arc::new(http);
+        let turn = Turn {
+            http: Some(http.clone()),
+            ..Turn::default()
+        };
+        let origin = Origin::Discord {
+            user: 2,
+            channel: 10,
+            can_manage: false,
+            source,
+            elapsed: 1,
+            attachment_limit: 1 << 20,
+        };
+        let reply = app
+            .run_turn(
+                42,
+                origin,
+                "quote",
+                [("message_id".into(), "77".into())].into(),
+                Some(turn),
+            )
+            .await?;
+        let Reply::Attachments(files) = reply else {
+            panic!()
+        };
+        assert_eq!(files[0].controls.len(), 5);
+        let edit = &files[0].controls[0].custom_id;
+        assert_eq!(files[0].controls[0].label, "白背景");
+        assert!(
+            app.redraw(42, 10, 3, (edit, None), http.clone(), 1 << 20)
+                .await
+                .is_err()
+        );
+        assert!(
+            app.redraw(42, 11, 2, (edit, None), http.clone(), 1 << 20)
+                .await
+                .is_err()
+        );
+        let data = receive.try_recv()?;
+        let doc = nelfie_document::Document::decode(&data).unwrap();
+        assert!(!doc.source.contains("#panic"));
+        let get = |name| &doc.files.iter().find(|a| a.path == name).unwrap().data;
+        let text: Value = serde_json::from_slice(get("quote.json"))?;
+        assert_eq!(text["posts"][0]["content"], "#panic(123)\n雨のち晴れ");
+        assert_eq!(text["posts"][0]["display"], "そら");
+        assert!(
+            !image::load_from_memory(get("portrait-0.png"))?
+                .color()
+                .has_color()
+        );
+        let (filename, updated) = app
+            .redraw(42, 10, 2, (edit, None), http.clone(), 1 << 20)
+            .await?;
+        assert_eq!(filename.filename(), files[0].filename);
+        assert_eq!(updated.controls[0].label, "黒背景");
+        assert!(
+            app.redraw(42, 10, 2, (edit, None), http.clone(), 1 << 20)
+                .await
+                .is_err()
+        );
+        let doc = nelfie_document::Document::decode(&receive.try_recv()?).unwrap();
+        let read = |doc: &nelfie_document::Document| {
+            serde_json::from_slice::<Value>(
+                &doc.files
+                    .iter()
+                    .find(|f| f.path == "quote.json")
+                    .unwrap()
+                    .data,
+            )
+            .unwrap()
+        };
+        assert_eq!(read(&doc)["style"]["white"], true);
+        let rejected = updated.controls[0].custom_id.clone();
+        filename.restore(&app, 42).await?;
+        assert!(
+            app.redraw(42, 10, 2, (&rejected, None), http.clone(), 1 << 20)
+                .await
+                .is_err()
+        );
+        drop(updated);
+        let select = files[0]
+            .controls
+            .iter()
+            .find(|c| !c.choices.is_empty())
+            .unwrap();
+        assert!(
+            app.redraw(
+                42,
+                10,
+                2,
+                (&select.custom_id, Some("invalid")),
+                http.clone(),
+                1 << 20
+            )
+            .await
+            .is_err()
+        );
+        app.redraw(
+            42,
+            10,
+            2,
+            (&select.custom_id, Some("Klee One")),
+            http.clone(),
+            1 << 20,
+        )
+        .await?;
+        let doc = nelfie_document::Document::decode(&receive.try_recv()?).unwrap();
+        assert_eq!(read(&doc)["style"]["font"], "Klee One");
+        drop(files);
+
+        // Chat may use the guide and renderer without permission to read posts
+        // separately, or to invoke Typst itself.
+        use crate::app::Change;
+        grants.retain(|op, _| {
+            matches!(
+                op.as_str(),
+                "quote/card@2.render" | "typst-skill/guide@1.read"
+            )
+        });
+        app.change(42, &app.view(42)?.revision, "chat", Change::Apis(grants))?;
+        let commands = app.discord_commands(42);
+        let chat = commands.iter().find(|(cmd, _)| cmd.name == "chat").unwrap();
+        let origin = Origin::Discord {
+            user: 2,
+            channel: 10,
+            can_manage: true,
+            source: &chat.1,
+            elapsed: 1,
+            attachment_limit: 1 << 20,
+        };
+        app.run(42, origin, "chat enable", Default::default())
+            .await?;
+        let turn = Turn {
+            http: Some(http.clone()),
+            .."漫画にして".into()
+        };
+        let Some(Reply::Attachments(images)) =
+            app.mention(42, 10, 2, turn, std::future::pending()).await?
+        else {
+            panic!()
+        };
+        let doc = nelfie_document::Document::decode(&receive.try_recv()?).unwrap();
+        assert_eq!(doc.files.len(), 4);
+        let data = read(&doc);
+        let posts = data["posts"].as_array().unwrap();
+        assert_eq!(
+            posts
+                .iter()
+                .map(|p| p["speaker"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [0, 1, 0]
+        );
+        assert_eq!(data["style"]["manga"], true);
+        assert_eq!(images[0].caption.as_deref(), Some("漫画にしました"));
+        let button = images[0]
+            .controls
+            .iter()
+            .find(|b| b.label == "虹色")
+            .unwrap();
+        assert!(button.custom_id.starts_with("e:quote:"));
+        app.redraw(42, 10, 2, (&button.custom_id, None), http, 1 << 20)
+            .await?;
+        let data = read(&nelfie_document::Document::decode(&receive.try_recv()?).unwrap());
+        assert_eq!(data["style"]["rainbow"], true);
+        assert_eq!(data["style"]["manga"], true);
+        Ok(())
+    }
+}
