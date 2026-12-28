@@ -182,6 +182,12 @@ impl Context {
         interactions::watch_messages(enabled)
     }
 
+    /// Save channel state for a passive discord.messages.history event, without a reply.
+    pub fn record_channel(&self, value: &str) -> Result<CommandResponse, String> {
+        interactions::record_channel(value)?;
+        Ok(CommandResponse::Ignore)
+    }
+
     /// Add a single small line below a Discord reply. Does not enter saved history.
     pub fn subtext(&self, text: &str) -> Result<(), String> {
         interactions::present(&interactions::Presentation::Subtext(text.into()))
@@ -193,8 +199,11 @@ impl Context {
         interactions::present(&interactions::Presentation::Notice(title.into()))
     }
 
-    /// Start a voice session, optionally including movement and system notices.
-    pub fn listen(&self, announcements: bool) -> Result<CommandResponse, String> {
+    /// Subscribe to public bot replies independently of movement and system notices.
+    pub fn listen(&self, announcements: bool, replies: bool) -> Result<CommandResponse, String> {
+        if replies {
+            interactions::enable_replies();
+        }
         if announcements {
             interactions::enable_announcements()?;
         }

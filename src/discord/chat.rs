@@ -1,5 +1,9 @@
-use super::{Client, Embed, Reply, attachments, notice};
-use crate::{App, app::Turn, services::UserError};
+use super::{Client, Component, Embed, Reply, attachments, expressions, notice};
+use crate::{
+    App,
+    app::{Turn, image_media},
+    services::UserError,
+};
 use anyhow::Result;
 use serde_json::json;
 use std::time::Duration;
@@ -49,8 +53,13 @@ fn answer_text(content: &str) -> &str {
     }
 }
 
-pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
-    if msg.author.bot || msg.webhook_id.is_some() {
+pub(super) fn incoming(guild: u64, bot: u64, msg: &Message, collect: bool) -> Option<Turn> {
+    if msg.author.id.get() == bot
+        || !matches!(msg.kind, MessageType::Regular | MessageType::Reply)
+        || msg
+            .flags
+            .is_some_and(|f| f.contains(twilight_model::channel::message::MessageFlags::EPHEMERAL))
+    {
         return None;
     }
     let parent = msg.referenced_message.as_deref().filter(|p| {
@@ -58,7 +67,7 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
     });
     let reply = parent.is_some_and(|p| p.author.id.get() == bot);
     let mentioned = msg.mentions.iter().any(|u| u.id.get() == bot);
-    if !reply && !mentioned {
+    if !collect && !reply && !mentioned {
         return None;
     }
     let text = msg
@@ -66,16 +75,24 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
         .replace(&format!("<@{bot}>"), "")
         .replace(&format!("<@!{bot}>"), "");
     let explicit = mentioned && text != msg.content;
-    if !reply && !explicit {
+    let passive = msg.author.bot || msg.webhook_id.is_some() || (!reply && !explicit);
+    if passive && !collect {
         return None;
     }
-    let text = text.trim();
+    let text = if passive {
+        msg.content.trim()
+    } else {
+        text.trim()
+    };
+    let reply_images: Vec<_> = parent
+        .into_iter()
+        .flat_map(|p| &p.attachments)
+        .filter(|a| image_media(a).is_some())
+        .cloned()
+        .collect();
     if text.is_empty()
-        && !msg.attachments.iter().any(|a| {
-            a.content_type
-                .as_deref()
-                .is_some_and(|m| m.starts_with("image/"))
-        })
+        && reply_images.is_empty()
+        && !msg.attachments.iter().any(|a| image_media(a).is_some())
     {
         return None;
     }
@@ -85,7 +102,7 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
     let metadata = json!({
         "author": author(&msg.author, msg.member.as_ref().and_then(|m|m.nick.as_deref())),
         "channel": format!("<#{}>",msg.channel_id), "message":message_link(guild,msg), "message_id":msg.id.to_string(),
-        "mentions":mentions,
+        "mentions":mentions, "minute":msg.timestamp.as_secs()/60, "guild_id":guild.to_string(),
         "reply_to":parent.map(|p| json!({
             "message":message_link(guild,p), "message_id":p.id.to_string(),
             "author":author(&p.author,p.member.as_ref().and_then(|m| m.nick.as_deref())),
@@ -94,9 +111,13 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
     });
     Some(Turn {
         text: text.to_owned(),
-        requires_context: !explicit || text.is_empty(),
+        passive,
+        requires_context: passive || !explicit || text.is_empty(),
         metadata: metadata.to_string(),
         attachments: msg.attachments.clone(),
+        message_id: Some(msg.id.get()),
+        reply_id: parent.map(|p| p.id.get()),
+        reply_images,
         ..Default::default()
     })
 }
@@ -132,6 +153,12 @@ pub(super) fn caption(content: Option<String>, note: Option<&String>) -> Option<
     Some(text)
 }
 
+#[derive(Default)]
+struct Media {
+    files: Vec<twilight_model::http::attachment::Attachment>,
+    controls: Vec<Component>,
+}
+
 async fn send(
     http: &Client,
     channel: Id<ChannelMarker>,
@@ -139,7 +166,7 @@ async fn send(
     progress: Option<Id<MessageMarker>>,
     content: Option<&str>,
     embeds: &[Embed],
-    files: &[twilight_model::http::attachment::Attachment],
+    media: &Media,
 ) -> Result<Id<MessageMarker>> {
     let allowed = AllowedMentions::default();
     if let Some(id) = progress {
@@ -148,8 +175,10 @@ async fn send(
             .allowed_mentions(Some(&allowed))
             .content(content)
             .embeds(Some(embeds));
-        if !files.is_empty() {
-            update = update.attachments(files);
+        if !media.files.is_empty() {
+            update = update
+                .attachments(&media.files)
+                .components(Some(&media.controls));
         }
         match update.await {
             Ok(_) => return Ok(id),
@@ -168,8 +197,11 @@ async fn send(
     if let Some(content) = content {
         send = send.content(content);
     }
-    if !files.is_empty() {
-        send = send.attachments(files);
+    if !media.files.is_empty() {
+        send = send.attachments(&media.files);
+        if !media.controls.is_empty() {
+            send = send.components(&media.controls);
+        }
     }
     Ok(send.await?.model().await?.id)
 }
@@ -186,28 +218,48 @@ pub(super) async fn send_detection(
     channel: Id<ChannelMarker>,
     original: Id<MessageMarker>,
     reply: Reply,
-) -> Result<()> {
-    match reply {
-        Reply::Text(text) => send(http, channel, original, None, Some(&text), &[], &[]).await?,
-        Reply::Embed { embed, .. } => {
-            send(http, channel, original, None, None, &[*embed], &[]).await?
-        }
+) -> Result<Option<String>> {
+    let (body, embeds) = match reply {
+        Reply::Text(text) => (Some(text), vec![]),
+        Reply::Embed { embed, .. } => (None, vec![*embed]),
         _ => anyhow::bail!("検知結果はテキストまたは埋め込みで返してください"),
     };
-    Ok(())
+    send(
+        http,
+        channel,
+        original,
+        None,
+        body.as_deref(),
+        &embeds,
+        &Media::default(),
+    )
+    .await?;
+    Ok(body)
 }
 
 pub(super) async fn respond(
     app: &App,
-    http: &Client,
+    http: &std::sync::Arc<Client>,
     guild: u64,
     message: &Message,
     mut turn: Turn,
 ) -> Result<()> {
     let channel = message.channel_id;
+    if turn.passive {
+        app.mention(
+            guild,
+            channel.get(),
+            message.author.id.get(),
+            turn,
+            std::future::pending(),
+        )
+        .await?;
+        return Ok(());
+    }
     let display = turn.display.clone();
     let (sender, mut updates) = mpsc::channel(1);
     turn.progress = Some(sender);
+    turn.http = Some(http.clone());
     let mut progress = None;
     let run = app.mention(
         guild,
@@ -230,7 +282,7 @@ pub(super) async fn respond(
                     progress,
                     None,
                     &[notice::progress(text)],
-                    &[],
+                    &Media::default(),
                 ),
             )
             .await
@@ -240,19 +292,23 @@ pub(super) async fn respond(
         }
     };
     let (result, ()) = tokio::join!(run, report);
-    let (text, embeds, files) = match result {
+    let mut media = Media::default();
+    let (text, embeds) = match result {
         Ok(None) => return Ok(()),
-        Ok(Some(Reply::Text(text))) => (
-            caption(Some(text), notice::subtext(&display)),
-            vec![],
-            vec![],
-        ),
-        Ok(Some(Reply::Embed { embed, .. })) => (None, vec![*embed], vec![]),
-        Ok(Some(Reply::Attachments(mut files))) => (
-            caption(files[0].caption.take(), notice::subtext(&display)),
-            vec![],
-            attachments(files),
-        ),
+        Ok(Some(Reply::Text(text))) => (caption(Some(text), notice::subtext(&display)), vec![]),
+        Ok(Some(Reply::Embed { embed, .. })) => (None, vec![*embed]),
+        Ok(Some(Reply::Attachments(mut files))) => {
+            let text = caption(files[0].caption.take(), notice::subtext(&display));
+            media.controls = expressions::buttons(
+                app,
+                guild,
+                channel.get(),
+                message.author.id.get(),
+                &mut files,
+            );
+            media.files = attachments(files);
+            (text, vec![])
+        }
         Ok(_) => unreachable!(),
         Err(error) => {
             eprintln!("Guild {guild} で会話の処理に失敗しました");
@@ -261,7 +317,7 @@ pub(super) async fn respond(
                 .map_or("応答を生成できませんでした。", |e| {
                     e.0.as_str()
                 });
-            (None, vec![notice::error(text)], vec![])
+            (None, vec![notice::error(text)])
         }
     };
     send(
@@ -271,9 +327,17 @@ pub(super) async fn respond(
         progress,
         text.as_deref(),
         &embeds,
-        &files,
+        &media,
     )
     .await?;
+    // A progress message may have been edited in place. Speak the final body once.
+    if let Some(body) = text
+        .as_deref()
+        .map(answer_text)
+        .filter(|s| !s.trim().is_empty())
+    {
+        app.voice_reply(guild, channel.get(), body);
+    }
     Ok(())
 }
 
@@ -325,7 +389,8 @@ mod tests {
     #[test]
     fn reply_without_ping_includes_source_and_preserves_other_mentions() {
         let mut msg = message();
-        assert!(incoming(1, 42, &msg).is_none());
+        assert!(incoming(1, 42, &msg, false).is_none());
+        assert!(incoming(1, 42, &msg, true).unwrap().passive);
         let mut parent = message();
         parent.id = Id::new(99);
         parent.author.id = Id::new(42);
@@ -333,8 +398,9 @@ mod tests {
         parent.content = "前の回答\n-# model: test time: 320 ms".into();
         msg.kind = MessageType::Reply;
         msg.referenced_message = Some(Box::new(parent));
-        let turn = incoming(1, 42, &msg).unwrap();
+        let turn = incoming(1, 42, &msg, false).unwrap();
         assert_eq!(turn.text, "質問");
+        assert!(!incoming(1, 42, &msg, true).unwrap().passive);
         assert!(turn.requires_context);
         assert!(
             turn.metadata
@@ -343,23 +409,23 @@ mod tests {
         assert!(!turn.metadata.contains("320 ms"));
         assert!(turn.metadata.contains("はな") && turn.metadata.contains("前の回答"));
         msg.referenced_message.as_mut().unwrap().author.id = Id::new(4);
-        assert!(incoming(1, 42, &msg).is_none());
+        assert!(incoming(1, 42, &msg, false).is_none());
         msg.mentions = serde_json::from_value(json!([
             {"id":"42","username":"bot","discriminator":"0","public_flags":0},
             {"id":"5","username":"yuki","discriminator":"0","public_flags":0}
         ]))
         .unwrap();
         msg.content = "<@!42> <@5> について".into();
-        let turn = incoming(1, 42, &msg).unwrap();
+        let turn = incoming(1, 42, &msg, false).unwrap();
         assert_eq!(turn.text, "<@5> について");
         assert!(!turn.requires_context);
         assert!(turn.metadata.contains("yuki"));
         assert!(turn.metadata.contains("model: test time: 320 ms"));
         msg.author.bot = true;
-        assert!(incoming(1, 42, &msg).is_none());
+        assert!(incoming(1, 42, &msg, false).is_none());
         msg.author.bot = false;
         msg.webhook_id = Some(Id::new(2));
-        assert!(incoming(1, 42, &msg).is_none());
+        assert!(incoming(1, 42, &msg, false).is_none());
     }
 
     #[test]
@@ -370,17 +436,26 @@ mod tests {
             {"id":"42","username":"bot","discriminator":"0","public_flags":0}
         ]))
         .unwrap();
-        assert!(incoming(1, 42, &msg).is_none());
+        assert!(incoming(1, 42, &msg, false).is_none());
         msg.attachments = serde_json::from_value(json!([
             {"id":"5","filename":"x.png","content_type":"image/png","size":45,
              "url":"https://cdn.discordapp.com/attachments/9/5/x.png?secret=123","proxy_url":""}
         ]))
         .unwrap();
-        let turn = incoming(1, 42, &msg).unwrap();
+        let turn = incoming(1, 42, &msg, false).unwrap();
         assert_eq!(turn.attachments.len(), 1);
         assert!(turn.requires_context);
         assert!(!turn.metadata.contains("secret"));
+        let mut parent = message();
+        parent.attachments = std::mem::take(&mut msg.attachments);
+        msg.kind = MessageType::Reply;
+        msg.referenced_message = Some(Box::new(parent));
+        let quoted = incoming(1, 42, &msg, false).unwrap();
+        assert_eq!(quoted.reply_images.len(), 1);
+        assert!(quoted.attachments.is_empty() && !quoted.metadata.contains("secret"));
+        msg.referenced_message.as_mut().unwrap().channel_id = Id::new(10);
+        assert!(incoming(1, 42, &msg, false).is_none());
         msg.content.clear();
-        assert!(incoming(1, 42, &msg).is_none());
+        assert!(incoming(1, 42, &msg, false).is_none());
     }
 }

@@ -1,0 +1,13 @@
+[package]
+name = "expressions"
+version = "0.1.0"
+edition = "2024"
+description = "添付画像や生成画像から絵文字・スタンプを作成します。プレビューを確認し、本人がボタンでサーバーに追加できます。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

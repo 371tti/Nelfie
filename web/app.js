@@ -356,13 +356,15 @@ const operations = new Map([
   ['discord.typing', {title: '入力中の表示', description: 'メンションへの返信を準備している間、元のチャンネルに入力中と表示する'}],
   ['discord.voice', {label: 'VC 接続', title: 'ボイスチャンネルへの参加', description: '実行者がいる VC に参加し、音声を再生・停止する'}],
   ['discord.voice.announcements', {label: 'VC 通知', title: '入退室とシステム通知の読み上げ', description: '接続中の VC で参加・退出した人の表示名と、読み上げ対象チャンネルの通知をプラグインが受け取り、音声合成先に送信する'}],
-  ['discord.messages.read', {title: '投稿の読み取り', description: 'VC 接続中に呼び出し元チャンネルの投稿本文を受け取る'}],
+  ['discord.messages.read', {title: '投稿の読み取り', description: 'VC 接続中に呼び出し元チャンネルの投稿本文と Bot の公開返信を受け取る'}],
   ['storage.personal', {label: 'データ保存', title: '個人の会話データ', description: '本人とチャンネルごとに個人の会話データを読み書きする'}],
   ['storage.channel', {label: 'データ保存', title: 'チャンネルの共有データ', description: '実行したチャンネルの共有データを読み書きする'}],
+  ['discord.messages.history', {label: '会話履歴', title: 'チャンネルの通常投稿と画像の記録', description: '管理者が有効にしたチャンネルで、新着投稿の本文・名前・ID・時刻・画像参照を保存する。次の呼びかけ時に履歴と画像を AI に送信できる'}],
   ['discord.messages.watch', {label: '通常の投稿', title: 'チャンネルの投稿検知', description: '管理者が開始したチャンネルで、メンションのない投稿も含めて新着本文を受け取り、元の投稿に返信できる'}],
   ['discord.mentions', {label: 'メンション・返信', title: 'メンションと返信への応答', description: '有効にしたチャンネルで Bot へのメンションと Bot 宛ての返信を受け取る'}],
   ['discord.actor', {label: '操作ユーザー', title: '操作したユーザーの ID', description: 'コマンドやボタン、フォームを操作した本人の Discord ユーザー ID を取得する'}],
-  ['discord.context', {label: '発言者・画像', title: '発言者、返信元、添付画像の利用', description: '発言者やメンション先の名前・ID、返信元の情報、添付・生成画像を会話に含める。連携先の AI にも送信できる'}],
+  ['discord.context', {label: '発言者・画像', title: '発言者、返信元、添付画像の利用', description: '発言者やメンション先の名前・ID、投稿や操作の ID と時刻、返信元の本文や画像、添付・生成画像を会話に含める。連携先の AI にも送信できる'}],
+  ['discord.expressions.prepare', {label: '絵文字・スタンプ', title: '絵文字・スタンプの作成', description: '指定した画像を PNG に変換し、依頼者が追加ボタンを押したときだけサーバーに登録する。本人と Bot の両方にエクスプレッション作成権限が必要'}],
   ['discord.progress', {label: '進捗表示', title: '返信中の進捗表示', description: '処理中に返信を更新する。最終結果は同じメッセージに表示する'}],
   ['http.openai.responses', {label: 'OpenAI 送信', title: 'OpenAI への送信', description: '入力と会話履歴を api.openai.com/v1/responses に送信する（設定した API キーの利用料金が発生します）'}],
   ['user.settings', {label: 'データ保存', title: '個人設定の保存', description: 'この Guild の利用者ごとにプラグインの個人設定を保存する'}],
@@ -589,7 +591,7 @@ function optionalApis(plugin) {
     })
     save.prepend(fields)
     showDialog('任意 API の許可', pluginContext(plugin),
-      el('div', 'layout-stack gap-half', el('h3', '', '利用を許可する操作（最大 16 件）'),
+      el('div', 'layout-stack gap-half', el('h3', '', '利用を許可する操作（最大 32 件）'),
         el('p', '', '選んだ提供元に入力が渡り、結果が ' + plugin.id + ' に返ります。外部送信の権限も確認してください。')), save)
   })))
   return section
@@ -977,7 +979,10 @@ async function checkUpdates(plugin, digest) {
         grants.includes('api.optional') && !grants.includes(name) && old.available_apis.includes(name) &&
         graph.some(p => p.id === name.split('/')[0] && p.digest === hash)))
       const tools = renew('任意 API を再許可', Object.keys(keep))
-      const channels = renew('チャンネルの購読を再許可', Object.keys(subscriptions).map(key => key + '　/' + subscriptions[key]))
+      const channelLabel = grants.includes('discord.messages.history')
+        ? '通常投稿の本文・画像の記録を含めて購読を再許可'
+        : 'チャンネルの購読を再許可'
+      const channels = renew(channelLabel, Object.keys(subscriptions).map(key => key + '　/' + subscriptions[key]))
       if (Object.keys(old.api_grants).length || Object.keys(subscriptions).length) {
         section.append(el('small', '', '再許可しなかった連携と購読は解除されます。'))
       }

@@ -21,6 +21,15 @@
 
 | 提供元と操作 | 受け渡すもの |
 |---|---|
+| [attendance/event@1.summary](../plugins/attendance/src/lib.rs) | 今のチャンネルのイベント名、開始時刻、定員、出欠別人数とキャンセル待ち人数。回答者の一覧は渡さない |
+| [giveaway/draw@1.status](../plugins/giveaway/src/lib.rs) | 景品、締切、当選枠、応募人数と発表済みの当選者 ID。応募者の一覧は渡さず、抽選は実行しない |
+| [poll/votes@1.results](../plugins/poll/src/lib.rs) | 質問、選択肢ごとの票数と締切。投票者の ID は渡さない |
+| [quiz/questions@1.list](../plugins/quiz/src/lib.rs) | 設定された問題の一覧 |
+| [quiz/questions@1.answer](../plugins/quiz/src/lib.rs) | 番号と回答を渡して採点。ヒント倍率と正答開示設定はコマンドと共通 |
+| [hello/greeting@1.greet](../plugins/hello/src/lib.rs) | 名前とサーバーの挨拶設定を使った一言 |
+| [ping/health@1.check](../plugins/ping/src/lib.rs) | プラグインの疎通確認。Discord の初回応答時間は `/ping` で計測 |
+| [openai-provider/text@3.capabilities](../plugins/openai-provider/src/lib.rs) | 許可されたモデル ID と出力上限。追加の推論や API キーの取得は行わない |
+| [expressions/image@1.prepare](../plugins/expressions/src/lib.rs) | 絵文字・スタンプ用の PNG を作成し、本人が登録できるプレビューを返す |
 | [time-tool/time@1.current-time](../plugins/time-tool/src/lib.rs) | タイムゾーン名の配列から、地域ごとの現在時刻を JSON で返す |
 | [senryu/history@1.list](kotoba.md#chat-から記録を振り返る) | 今のチャンネルの川柳・短歌と発言者 ID を5件ずつ取得。任意で `author_id` と `page` を指定 |
 | [kaibun/history@1.list](kotoba.md#chat-から記録を振り返る) | 同じ条件で回文と発言者 ID を取得 |
@@ -33,6 +42,22 @@
 
 公式 API に依存するレンダリングと VOICEVOX は公式ホストで利用する。時刻取得とサイコロはセルフホストでも使える。
 
+出欠・抽選・投票は、質問を受けたチャンネルの最新の記録を参照し、記録がないときは `null` を返す。Chat 自身は、ほかのプラグインに `chat/channel@1.model` を提供する。使用モデルの ID だけを返し、履歴・設定したプロンプト・固定メモは含めない。Chat 自身への再帰呼び出しと、推論 API のツール経由での再実行は許可しない。
+
+## 絵文字・スタンプを作る
+
+Chat を使わずに作る場合は `expressions` を有効化して `/expression emoji` または `/expression sticker` に名前と画像を指定する。AI には送信されない。全体が入るように透明な余白を入れる。正方形に切り抜くなら `crop:true` を指定する。
+
+Chat からは Chat 0.6.0 以降で `expressions/image@1.prepare` を許可する。例えば次のように依頼できる。
+
+- 画像を添付し、`/chat ask` で「この写真の中央を切り抜いて ok_cat という絵文字にして」
+- 同じチャンネルの画像付き投稿に返信し「@Nelfie これを『おつかれ』というスタンプにして」
+- 描画ツールも許可して「Typst で大きく『合格』と描いて、その画像で合格スタンプを作って」。複数の操作を使うので `tool` は自動にする。
+
+受け取る画像は PNG・JPEG・WebP で 1 枚 4 MiB、各辺 8192 px、合計 1600 万画素まで。出力は静止 PNG。[絵文字](https://docs.discord.com/developers/resources/emoji#create-guild-emoji)は 128 × 128 px、名前は半角英数字と `_` の 2〜32 文字。[スタンプ](https://docs.discord.com/developers/resources/sticker#create-guild-sticker)は 320 × 320 px、名前は日本語も使えて 2〜30 文字。スタンプの検索タグは名前と同じ。
+
+**プレビューだけでは登録されない。** 内容と名前を確認し、依頼した本人が元のチャンネルで 5 分以内に「追加」を押す。本人と Bot の両方に Discord の「エクスプレッションを作成」権限が必要。個人用の質問から登録した場合も、登録後はサーバーで共有される。ボタンは 1 回限りで、Bot の再起動、関係するプラグインの停止・更新・設定変更でも無効になる。Bot 全体で直近 64 件をメモリに保持する。
+
 ## Chat が任意 API をツールに変換する流れ
 
 提供側は [プラグイン間 API](plugin-api.md) の宣言に `discoverable` を付ける。Chat 固有のコードを追加する必要はない。例えば [Typst](../plugins/typst/src/lib.rs) はコマンドの引数を再利用し、[時刻取得](../plugins/time-tool/src/lib.rs) はコマンドを持たない API として配列を受け取る。
@@ -42,7 +67,7 @@
 3. Chat はその質問で提示した ID に限り、`ctx.call(&name, &arguments)?` で実行する。Core が権限、提供元の状態、API の入力と戻り値を検証する。
 
 - Core は [許可と本人の権限](permissions.md#ai-ツールと本人の権限) に従い、同じ Guild の有効な提供元と承認時のパッケージのダイジェストを毎回確認する。自身と循環する提供元は候補から除外する。提供元の停止中は呼び出せず、削除・パッケージ更新で許可を解除する。設定変更や停止で実行中の呼び出しも中断する。
-- 実行者は起点のまま、設定と API 権限は提供元のものを使う。補完中は一覧だけ取得できる。1 プラグインにつき 16 ツール、一覧の合計 16 KiB、1 回の実行で 8 呼び出しまで。[リソース上限](plugin-resources.md) も適用する。
+- 実行者は起点のまま、設定と API 権限は提供元のものを使う。補完中は一覧だけ取得できる。1 プラグインにつき 32 ツール、一覧の合計 16 KiB、1 回の実行で 8 呼び出しまで。[リソース上限](plugin-resources.md) も適用する。
 - [Chat](../plugins/chat/src/lib.rs) は 1 ラウンドの要求を順に実行する。テキスト、JSON と公開可能なエラーを呼び出し ID ごとにまとめて推論先に返す。1 件 8 KiB を超える結果は範囲を絞るようエラーを返す。最大 4 ラウンドで、その後の生成ではツールを提示しない。
 - 画像付きの結果も呼び出しごとに推論先に返す。モデルは画像とテキストを確認して再試行できる。次のファイル生成を始めると前の添付候補を破棄し、最終回答と最後の組だけを返信する。複数ファイルは同じラウンドで生成する。Web の実行テストで複数ファイルを返すときは ZIP にまとめる。履歴には添付に成功した操作の ID と引数を[再編集用の参考情報](chat.md#会話の前提と添付の再編集)として残す。
 

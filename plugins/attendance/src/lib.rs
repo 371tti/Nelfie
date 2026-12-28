@@ -19,6 +19,40 @@ mod commands {
         absent: Vec<u64>,
     }
 
+    #[derive(Serialize, schemars::JsonSchema)]
+    struct Summary {
+        title: String,
+        starts_at_unix: u64,
+        open: bool,
+        capacity: usize,
+        going: usize,
+        waiting: usize,
+        maybe: usize,
+        absent: usize,
+    }
+
+    /// このチャンネルのイベントの開始時刻、定員、出欠別人数とキャンセル待ち人数を返します。個人情報は含めず、未開催なら null。
+    #[provide(
+        path = "attendance/event@1.summary",
+        discoverable,
+        uses = "storage.channel"
+    )]
+    fn summary(ctx: &Context, _: NoArgs) -> Result<Option<Summary>, String> {
+        Ok(read::<Event>(ctx)?.map(|event| {
+            let (going, waiting) = event.seats();
+            Summary {
+                going: going.len(),
+                waiting: waiting.len(),
+                title: event.title,
+                starts_at_unix: event.start,
+                open: event.round.open(),
+                capacity: event.capacity,
+                maybe: event.maybe.len(),
+                absent: event.absent.len(),
+            }
+        }))
+    }
+
     impl Event {
         fn seats(&self) -> (&[u64], &[u64]) {
             self.going.split_at(self.capacity.min(self.going.len()))

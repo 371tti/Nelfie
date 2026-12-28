@@ -10,7 +10,7 @@ mod commands {
     }
 
     /// 問題の一覧を表示します。
-    #[command(path = "quiz list")]
+    #[command(path = "quiz list", api = "quiz/questions@1.list", discoverable)]
     fn list(ctx: &Context) -> Result<String, String> {
         Ok(format!(
             "{}\n1. {}\n2. {}",
@@ -62,11 +62,15 @@ mod commands {
     }
 
     /// 回答を採点します。ヒントの使用は自己申告です。
-    #[command(path = "quiz play answer")]
+    #[command(
+        path = "quiz play answer",
+        api = "quiz/questions@1.answer",
+        discoverable
+    )]
     fn answer(
         ctx: &Context,
-        #[arg("問題番号")] number: i64,
-        #[arg("回答")] text: String,
+        #[arg("問題番号", min = 1, max = 2)] number: i64,
+        #[arg("回答", min_length = 1, max_length = 200)] text: String,
         #[arg("ヒントを使った")] hint: Option<bool>,
     ) -> Result<String, String> {
         let expected = question(ctx, number, "answer")?;

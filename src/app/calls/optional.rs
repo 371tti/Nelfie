@@ -17,6 +17,16 @@ pub(super) fn contract(name: &str, op: &Export) -> Value {
     })
 }
 
+fn catalog_json<'a>(operations: impl Iterator<Item = &'a Export>) -> Result<String> {
+    let items: Vec<_> = operations.map(|op| contract(&op.name, op)).collect();
+    let text = serde_json::to_string(&items)?;
+    ensure!(
+        text.len() <= 16384,
+        UserError("API 定義の合計は 16 KiB までです。許可する操作を減らしてください。".into())
+    );
+    Ok(text)
+}
+
 impl Guild {
     pub(crate) fn optional_apis(&self, caller: &str) -> BTreeMap<String, (&Installed, &Export)> {
         let mut available = BTreeMap::new();
@@ -46,22 +56,14 @@ impl Guild {
     }
 
     pub(super) fn catalog(&self, caller: &str) -> Result<Data> {
-        let items: Vec<_> = self
-            .approved_apis(caller)
-            .into_values()
-            .map(|(_, op)| contract(&op.name, op))
-            .collect();
-        let text = serde_json::to_string(&items)?;
-        ensure!(
-            text.len() <= 16384,
-            UserError("API 定義が大きすぎます。許可する操作を減らしてください。".into())
-        );
-        Ok(Data::Json(text))
+        Ok(Data::Json(catalog_json(
+            self.approved_apis(caller).into_values().map(|(_, op)| op),
+        )?))
     }
 
     pub(crate) fn check_apis(&self, caller: &str, grants: &Values) -> Result<()> {
         let available = self.optional_apis(caller);
-        ensure!(grants.len() <= 16, "許可できる任意 API は 16 個までです");
+        ensure!(grants.len() <= 32, "許可できる任意 API は 32 個までです");
         for (name, digest) in grants {
             ensure!(
                 self.plugins[caller].saved.api_grants.get(name) == Some(digest)
@@ -71,6 +73,14 @@ impl Guild {
                 "利用できない、または更新された任意 API です: {name}"
             );
         }
+        // Include retained grants for stopped providers so enabling one cannot
+        // unexpectedly push an otherwise valid catalog over the byte limit.
+        catalog_json(
+            self.plugins
+                .values()
+                .flat_map(|p| &p.package.manifest.provides)
+                .filter(|op| grants.contains_key(&op.name)),
+        )?;
         Ok(())
     }
 

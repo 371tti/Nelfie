@@ -44,6 +44,8 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct Command {
     pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     pub description: String,
     pub arguments: Vec<Argument>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -113,6 +115,19 @@ impl Manifest {
                     || cmd.uses.iter().any(|s| s == crate::policy::MENTIONS),
                 "typing にはメンション購読が必要です"
             );
+            if cmd.uses.iter().any(|id| id == crate::policy::HISTORY) {
+                ensure!(
+                    !cmd.private_reply()
+                        && [
+                            crate::policy::MENTIONS,
+                            crate::policy::CONTEXT,
+                            crate::policy::CHANNEL
+                        ]
+                        .iter()
+                        .all(|required| cmd.uses.iter().any(|s| s == required)),
+                    "会話の記録には公開チャンネルのメンション購読、発言情報、チャンネル保存が必要です"
+                );
+            }
             if cmd.uses.iter().any(|id| id == crate::policy::WATCH) {
                 ensure!(
                     !cmd.uses.iter().any(|id| matches!(
@@ -197,6 +212,10 @@ impl Manifest {
 }
 
 impl Command {
+    pub(crate) fn private_reply(&self) -> bool {
+        self.private || self.uses.iter().any(|op| op == crate::policy::PERSONAL)
+    }
+
     pub fn root(&self) -> &str {
         self.name.split(' ').next().unwrap()
     }
@@ -230,7 +249,7 @@ pub use self::nelfie::plugin::interactions::{Button, Presentation};
 pub type DisplayHint = std::sync::Arc<std::sync::OnceLock<Presentation>>;
 
 pub enum VoiceAction {
-    Listen { announcements: bool },
+    Listen { announcements: bool, replies: bool },
     Leave,
 }
 
@@ -262,6 +281,7 @@ pub struct Input {
     pub can_manage: bool,
     pub mentions_enabled: bool,
     pub watching: bool,
+    pub passive: bool,
     pub focused: Option<String>,
     pub state: String,
     pub display: Option<DisplayHint>,
@@ -271,8 +291,11 @@ struct Host {
     actor: Option<u64>,
     display: Option<DisplayHint>,
     announcements: bool,
+    replies: bool,
     watching: bool,
     watch_change: Option<bool>,
+    passive: bool,
+    record: Option<String>,
     embed: Option<Box<Embed>>,
     buttons: Vec<Button>,
     state: String,
@@ -445,6 +468,20 @@ impl self::nelfie::plugin::interactions::Host for Host {
         Ok(())
     }
 
+    fn record_channel(&mut self, value: String) -> Result<(), String> {
+        if !self.passive || self.record.is_some() {
+            return Err("通常投稿の記録時に1回だけ保存できます。".into());
+        }
+        check_record(&value).map_err(|e| e.to_string())?;
+        self.record = Some(value);
+        Ok(())
+    }
+
+    fn enable_replies(&mut self) {
+        // Only consumed by Listen, after checking discord.voice and discord.messages.read.
+        self.replies = true;
+    }
+
     fn enable_announcements(&mut self) -> Result<(), String> {
         if !self
             .allowed
@@ -524,7 +561,7 @@ pub struct Runtime(Engine, Limits);
 fn check_record(data: &str) -> Result<()> {
     ensure!(
         data.len() <= MAX_RECORD,
-        UserError("保存データは 1 件 128 KiB までです。".into())
+        UserError("保存データは 1 件 512 KiB までです。".into())
     );
     Ok(())
 }
@@ -570,8 +607,11 @@ impl Runtime {
                 access: None,
                 display: None,
                 announcements: false,
+                replies: false,
                 watching: false,
                 watch_change: None,
+                passive: false,
+                record: None,
                 actor: None,
                 allowed: Vec::new(),
                 preference: None,
@@ -705,6 +745,7 @@ impl Runtime {
         let host = store.data_mut();
         host.actor = input.actor;
         host.watching = input.watching;
+        host.passive = input.passive;
         host.state = input.state;
         host.display = input.display;
         host.allowed = command.uses.clone();
@@ -736,6 +777,19 @@ impl Runtime {
             request.message.is_none() || host.buttons.is_empty(),
             "投稿への応答にはボタンを付けられません"
         );
+        if host.passive {
+            ensure!(
+                allowed(crate::policy::HISTORY)
+                    && matches!(output, CommandResponse::Ignore)
+                    && host.preference.is_none()
+                    && host.embed.is_none(),
+                "通常投稿の記録中は応答できません"
+            );
+            return Ok(match host.record.take() {
+                Some(record) => Output::SaveChannel(record, Box::new(Output::Ignore), None),
+                None => Output::Ignore,
+            });
+        }
         let preference = host.preference.take();
         ensure!(
             preference.is_none()
@@ -847,6 +901,7 @@ impl Runtime {
             {
                 Ok(Output::Voice(VoiceAction::Listen {
                     announcements: host.announcements,
+                    replies: host.replies,
                 }))
             }
             CommandResponse::Leave if allowed(crate::policy::VOICE) => {
@@ -889,6 +944,7 @@ mod tests {
                 commands: paths
                     .iter()
                     .map(|name| Command {
+                        private: false,
                         name: name.to_string(),
                         description: "test".into(),
                         arguments: vec![],
@@ -940,6 +996,7 @@ mod tests {
             ..Default::default()
         };
         let c = Command {
+            private: false,
             name: "roll".into(),
             description: "振る".into(),
             arguments: vec![arg],

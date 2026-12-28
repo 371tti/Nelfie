@@ -78,7 +78,7 @@ async fn installation_is_atomic_isolated_and_survives_restart() -> Result<()> {
         Default::default(),
     )?;
     let view = app.view(7)?;
-    assert_eq!(view.plugins[0].permissions.level, 0);
+    assert_eq!(view.plugins[0].permissions.level, 1);
     let installed = view.revision;
     assert!(app.change(7, &first, "hello", Change::Remove).is_err());
     assert!(app.change(7, &installed, "hello", Change::Enable).is_err());

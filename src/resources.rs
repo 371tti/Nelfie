@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
 pub(crate) const BASE_FUEL: u64 = 10_000_000;
-pub(crate) const MAX_RECORD: usize = 128 << 10;
+pub(crate) const MAX_RECORD: usize = 512 << 10;
 pub(crate) const MAX_PREFERENCE: usize = 16 << 10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]

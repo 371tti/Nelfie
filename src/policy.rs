@@ -23,7 +23,9 @@ pub const PERSONAL: &str = "storage.personal";
 pub const CHANNEL: &str = "storage.channel";
 pub const ACTOR: &str = "discord.actor";
 pub const CONTEXT: &str = "discord.context";
+pub const EXPRESSIONS: &str = "discord.expressions.prepare";
 pub const PROGRESS: &str = "discord.progress";
+pub const HISTORY: &str = "discord.messages.history";
 pub const WATCH: &str = "discord.messages.watch";
 pub const MENTIONS: &str = "discord.mentions";
 pub const RESPONSES: &str = "http.openai.responses";
@@ -41,6 +43,7 @@ pub fn builtin(id: &str) -> bool {
             | SETTINGS
             | PERSONAL
             | CHANNEL
+            | HISTORY
             | WATCH
             | MENTIONS
             | TYPING

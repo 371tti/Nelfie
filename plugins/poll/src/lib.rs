@@ -13,13 +13,37 @@ mod commands {
         votes: BTreeMap<u64, usize>,
     }
 
+    #[derive(Serialize, schemars::JsonSchema)]
+    struct Results {
+        question: String,
+        open: bool,
+        deadline_unix: u64,
+        votes: BTreeMap<String, usize>,
+    }
+
+    /// このチャンネルの最新の投票と選択肢ごとの得票数を返します。投票者は非公開。投票がなければ null。
+    #[provide(path = "poll/votes@1.results", discoverable, uses = "storage.channel")]
+    fn tally(ctx: &Context, _: NoArgs) -> Result<Option<Results>, String> {
+        Ok(read::<Poll>(ctx)?.map(|poll| Results {
+            votes: poll.options.iter().cloned().zip(poll.counts()).collect(),
+            question: poll.question,
+            open: poll.round.open(),
+            deadline_unix: poll.round.deadline,
+        }))
+    }
+
     impl Poll {
-        fn results(&self) -> Embed {
-            let total = self.votes.len();
+        fn counts(&self) -> Vec<usize> {
             let mut counts = vec![0; self.options.len()];
             for &vote in self.votes.values() {
                 counts[vote] += 1;
             }
+            counts
+        }
+
+        fn results(&self) -> Embed {
+            let total = self.votes.len();
+            let counts = self.counts();
             let best = counts.iter().max().copied().unwrap_or(0);
             let mut card = Embed::new(if self.round.open() {
                 "投票の途中経過"

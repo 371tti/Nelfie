@@ -20,6 +20,7 @@ struct Subscription {
     session: Session,
     sender: mpsc::Sender<(u64, String)>,
     announcements: bool,
+    replies: bool,
     leave: Option<oneshot::Sender<u64>>,
 }
 
@@ -111,6 +112,16 @@ impl App {
         }
     }
 
+    pub(crate) fn voice_reply(&self, guild: u64, channel: u64, text: &str) {
+        if let Some(hub) = self.0.voice.get()
+            && let Some(sub) = hub.sessions.lock().unwrap().get(&guild)
+            && sub.channel == channel
+            && sub.replies
+        {
+            sub.enqueue(guild, hub.transport.bot_id(), text.to_owned());
+        }
+    }
+
     // Only public system replies in the subscribed text channel reach this path.
     pub(crate) fn voice_notice(&self, guild: u64, channel: u64, user: u64, text: String) {
         if let Some(hub) = self.0.voice.get()
@@ -148,7 +159,13 @@ impl App {
                     UserError("別のボイスチャンネルまたはプラグインが使用中です。".into())
                 );
                 if matches!(action, VoiceAction::Listen { .. }) {
-                    return Ok(notice::voice(target, sub.channel, sub.announcements, true));
+                    return Ok(notice::voice(
+                        target,
+                        sub.channel,
+                        sub.announcements,
+                        sub.replies,
+                        true,
+                    ));
                 }
                 if let Some(tx) = sub.leave.take() {
                     let _ = tx.send(user);
@@ -171,7 +188,11 @@ impl App {
                 "読み上げを終了しました。",
             ));
         }
-        let VoiceAction::Listen { announcements } = action else {
+        let VoiceAction::Listen {
+            announcements,
+            replies,
+        } = action
+        else {
             return Ok(notice::info(
                 "Not Connected",
                 "現在、ボイスチャンネルに参加していません。",
@@ -199,6 +220,7 @@ impl App {
                 channel,
                 sender: sender.clone(),
                 announcements,
+                replies,
                 leave: Some(leave),
             },
         );
@@ -280,7 +302,13 @@ impl App {
                 sessions.remove(&guild);
             }
         });
-        Ok(notice::voice(target, channel, announcements, false))
+        Ok(notice::voice(
+            target,
+            channel,
+            announcements,
+            replies,
+            false,
+        ))
     }
 
     async fn play_message(

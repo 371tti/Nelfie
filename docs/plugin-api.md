@@ -5,7 +5,7 @@
 | | 必須 API | 任意 API |
 |---|---|---|
 | 作者が指定するもの | `#[requires]` で操作と戻り値、`uses` で使える関数を指定 | 呼び出し元のコマンドに `uses = "api.optional"` |
-| 管理者が選ぶもの | API ごとに条件を満たす提供元を一つ | 呼び出し元ごとに個別の操作を 0〜16 件 |
+| 管理者が選ぶもの | API ごとに条件を満たす提供元を一つ | 呼び出し元ごとに個別の操作を 0〜32 件 |
 | 実行時 | 宣言した ID を指定 | `ctx.apis()?` で許可済みの操作を取得 |
 | 呼び出し | `ctx.call`、`ctx.json`、`ctx.attachment` | 左と同じ |
 | 提供元が停止 | 依存しているプラグイン全体を停止。復旧後は手動で再開 | 操作が候補から外れる。実行中の呼び出しは中断 |
@@ -100,6 +100,12 @@ fn double_number(_: &nelfie_sdk::Context, input: std::collections::BTreeMap<Stri
 `#[provide(path = "senryu/history@1.list", discoverable, uses = "storage.channel")]` のように宣言すると、SDK は提供元自身が保存したチャンネル記録を `ctx.channel` に渡します。Discord で呼び出しを開始した Guild とチャンネルに固定され、提供関数からは読み取り専用です。Web 試行と補完からは参照できません。SDK による記録の読み取りは API 呼び出し枠を1回使います。
 
 [川柳・回文の例](kotoba.md#chat-から記録を振り返る)では提供元が記録を絞り込み、呼び出し元に渡す項目を決めています。公開するデータの範囲を操作の説明に明記してください。
+
+### 画像を引数で受け取る
+
+[Expressions](../plugins/expressions/src/lib.rs) と同じく、入力スキーマのトップレベルの `image` を `{"type":"string","format":"nelfie-image"}` と宣言する。Chat は質問ごとに添付・生成画像に短いラベルを付け、モデルが選んだラベルを呼び出し時だけ画像参照に変換する。Chat 以外の呼び出し元は、`discord.context` で受け取った参照や `ctx.image_ref(&file)?` で得た参照を渡せる。
+
+提供元が `discord.expressions.prepare` を宣言して `ctx.call` に `image`、`kind`（`emoji` または `sticker`）、`name`、`crop`（真偽値）を渡すと、Core が選択された 1 枚を変換し、添付ファイルを返す。Wasm は画像本体や Discord の署名付き URL を取得できない。最終返信に添付した変換結果だけに[登録ボタン](tools.md#絵文字スタンプを作る)が付く。
 
 ## 利用する
 

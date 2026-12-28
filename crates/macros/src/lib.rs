@@ -155,6 +155,7 @@ fn expand(mut module: ItemMod, resources: serde_json::Value) -> syn::Result<Toke
         let function = &f.sig.ident;
         let mut name = function.to_string();
         let mut uses = Vec::new();
+        let mut private = false;
         if !matches!(command.meta, syn::Meta::Path(_)) {
             let mut path = None;
             command.parse_nested_meta(|meta| {
@@ -180,6 +181,8 @@ fn expand(mut module: ItemMod, resources: serde_json::Value) -> syn::Result<Toke
                     api = Some(meta.value()?.parse::<LitStr>()?.value());
                 } else if meta.path.is_ident("discoverable") && !discoverable {
                     discoverable = true;
+                } else if slash && meta.path.is_ident("private") && !private {
+                    private = true;
                 } else if slash && meta.path.is_ident("typing") {
                     uses.push("discord.typing".into());
                 } else {
@@ -365,6 +368,9 @@ fn expand(mut module: ItemMod, resources: serde_json::Value) -> syn::Result<Toke
             }
             if !uses.is_empty() {
                 definition["uses"] = uses.into();
+            }
+            if private {
+                definition["private"] = true.into();
             }
             commands.push(definition);
         }

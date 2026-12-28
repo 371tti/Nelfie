@@ -19,6 +19,15 @@ use tokio::sync::{Notify, mpsc};
 
 fn install(app: &App, zip: &[u8], providers: Values) -> Result<()> {
     let pkg = app.inspect(zip)?;
+    if pkg.manifest.id == "chat" {
+        for cmd in &pkg.manifest.commands {
+            match cmd.name.as_str() {
+                "chat memory" | "chat profile" | "chat ask" => assert!(cmd.private_reply()),
+                "chat enable" => assert!(!cmd.private_reply()),
+                _ => {}
+            }
+        }
+    }
     let delivery = Delivery::Local {
         digest: pkg.digest,
         grants: policy::required(&pkg.manifest),
@@ -51,7 +60,12 @@ async fn run(
     name: &str,
     args: &[(&str, &str)],
 ) -> Result<String> {
-    let revision = app.discord_commands(42).remove(0).1;
+    let revision = app
+        .discord_commands(42)
+        .into_iter()
+        .find(|(c, _)| c.name == name.split(' ').next().unwrap())
+        .unwrap()
+        .1;
     let args = args.iter().map(|&(k, v)| (k.into(), v.into())).collect();
     let Reply::Text(text) = app
         .run(42, command(user, channel, &revision), name, args)
@@ -227,7 +241,7 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
         embed
             .fields
             .iter()
-            .any(|f| f.name == "Shared History" && f.value == "0 往復")
+            .any(|f| f.name == "Shared History" && f.value == "0 件")
     );
     // A second request in this channel must wait for the preceding exchange.
     // A private conversation in the same channel must still make progress.
@@ -257,15 +271,14 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
             .await?
             .is_none()
     );
-    // A full input and model reply must fit Discord and the Wasm budget
-    // even once the rolling history is full.
+    // Long messages and replies must fit Discord without prematurely evicting recent history.
     let long = "あ".repeat(2000);
     for n in 0..6 {
         let reply = run(&app, 4, 10, "chat ask", &[("message", &long)]).await?;
         assert_eq!(reply.encode_utf16().count(), 2000);
         assert!(reply.ends_with('…'));
         let input = requests.try_recv()?;
-        assert_eq!(input["input"].as_array().unwrap().len(), 1 + 2 * n.min(2));
+        assert_eq!(input["input"].as_array().unwrap().len(), 1 + 2 * n);
     }
     let error = run(&app, 4, 10, "chat ask", &[("message", "extra")])
         .await
@@ -329,7 +342,7 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
     assert!(!req.to_string().contains("個人の前提"));
     run(&app, 5, 10, "chat context", &[("clear", "true")]).await?;
     let status = run(&app, 5, 10, "chat context", &[]).await?;
-    assert!(status.contains("1 往復") && !status.contains("個人の前提"));
+    assert!(status.contains("1 件") && !status.contains("個人の前提"));
     run(&app, 5, 10, "chat context", &[("text", "再設定")]).await?;
     run(
         &app,
@@ -368,7 +381,13 @@ fn install_chat(app: &App) -> Result<()> {
     )?;
     change(
         "chat",
-        Change::Settings([("history_turns".into(), "2".into())].into()),
+        Change::Settings(
+            [
+                ("history_turns".into(), "2".into()),
+                ("auto_compact".into(), "false".into()),
+            ]
+            .into(),
+        ),
     )?;
     change("chat", Change::Enable)?;
     Ok(())
@@ -508,7 +527,7 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
     assert!(
         run(&app, 3, 10, "chat context", &[])
             .await?
-            .contains("1 往復")
+            .contains("1 件")
     );
     Ok(())
 }
@@ -525,13 +544,16 @@ async fn profile_and_compaction_respect_history_boundaries() -> Result<()> {
         post(move |Json(body): Json<Value>| {
             let tx = tx.clone();
             async move {
-                let summary = body["instructions"].as_str().unwrap().contains("要約");
+                let summary = body["tools"][0]["name"] == "t0_record_summary";
                 let fail = body["input"].as_array().unwrap().last().unwrap()["content"] == "fail";
                 tx.send(body).unwrap();
                 if fail {
                     return Err(StatusCode::UNAUTHORIZED);
                 }
-                let text = if summary { "横幅は 80 mm" } else { "了解" };
+                if summary {
+                    return Ok(Json(summary_response(json!([1]))));
+                }
+                let text = "了解";
                 Ok(Json(
                     json!({"status":"completed","output":[{"type":"message","role":"assistant",
                 "content":[{"type":"output_text","text":text}]}]}),
@@ -580,11 +602,12 @@ async fn profile_and_compaction_respect_history_boundaries() -> Result<()> {
     }
     run(&app, 2, 10, "chat compact", &[]).await?;
     let request = requests.try_recv()?;
-    assert!(request.get("tools").is_none());
+    assert_eq!(request["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(request["tools"][0]["name"], "t0_record_summary");
     let transcript: Value = serde_json::from_str(request["input"][0]["content"].as_str().unwrap())?;
     assert_eq!(
         transcript,
-        json!({"previous_summary":"","turns":[["横幅を 80 mm に","了解"]]})
+        json!([{"number":1,"user":"横幅を 80 mm に","assistant":"了解"}])
     );
     run(&app, 3, 10, "chat ask", &[("message", "他の人")]).await?;
     assert_eq!(
@@ -634,7 +657,7 @@ async fn profile_and_compaction_respect_history_boundaries() -> Result<()> {
     let transcript: Value = serde_json::from_str(request["input"][0]["content"].as_str().unwrap())?;
     assert_eq!(
         transcript,
-        json!({"previous_summary":"横幅は 80 mm","turns":[["次は縦幅","了解"]]})
+        json!([{"number":1,"user":"次は縦幅","assistant":"了解"}])
     );
     let req = requests.try_recv()?;
     assert_eq!(req["input"][3]["content"], "縦は 60 mm");
@@ -812,6 +835,8 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
         )
         .is_err()
     );
+    let mut grants = grants;
+    grants.retain(|op, _| !op.starts_with("chat/") && !op.starts_with("openai-provider/"));
     change("chat", Change::Apis(grants))?;
     assert_eq!(
         run(
@@ -893,7 +918,7 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
         .unwrap();
     assert!(
         chat.enabled
-            && chat.available_apis.is_empty()
+            && chat.available_apis == ["openai-provider/text@3.capabilities"]
             && !chat.api_grants.contains_key("dice/random@1.roll")
     );
     Ok(())
@@ -1011,5 +1036,425 @@ async fn chat_reads_only_approved_history_in_the_invoking_channel() -> Result<()
         outputs.try_recv()?["entries"],
         json!([{"author_id":"2","text":"寝る前に\n動画をひとつ\nもう朝だ"}])
     );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the Rust wasm32-unknown-unknown target"]
+async fn official_catalog_can_chain_a_render_into_an_expression() -> Result<()> {
+    use axum::routing::get;
+    use image::{DynamicImage, ImageFormat};
+    let tmp = tempfile::tempdir()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let router = Router::new()
+        .route("/v1/operations", get(async || Json(json!({
+            "official.typst.render":{"description":"image","media":"image/png","filename":"document.png"},
+            "official.typst.pdf":{"description":"pdf","media":"application/pdf","filename":"document.pdf"},
+            "official.tex.render":{"description":"image","media":"image/png","filename":"math.png"},
+            "official.voice.speakers":{"description":"speakers","media":"application/json"},
+            "official.voice.synthesize":{"description":"voice","media":"audio/wav","filename":"voice.wav"}
+        }))))
+        .route("/v1/call/official.typst.render", post(async || {
+            let mut png = std::io::Cursor::new(Vec::new());
+            DynamicImage::new_rgb8(16, 8).write_to(&mut png, ImageFormat::Png).unwrap();
+            ([("content-type","image/png")], png.into_inner())
+        }))
+        .route("/v1/responses", post(async |Json(body):Json<Value>| {
+            assert!(!body.to_string().contains("nelfie:"));
+            assert!(!body.to_string().contains("test-only-secret"));
+            let input = body["input"].as_array().unwrap();
+            let last = input.last().unwrap();
+            if last["call_id"] == "grade" && last["type"] == "function_call_output" {
+                let results = &input[input.len()-8..];
+                let result = |i:usize| serde_json::from_str::<Value>(results[i]["output"].as_str().unwrap()).unwrap();
+                assert_eq!(result(0)["votes"], json!({"tea":1,"coffee":0}));
+                assert!(result(0).get("voters").is_none());
+                assert_eq!(result(1)["entrants"],0);
+                assert!(result(1)["winner_ids"].is_null());
+                assert_eq!(result(2)["capacity"],3);
+                assert_eq!(result(3)["max_output_tokens"],1024);
+                assert!(results[4]["output"].as_str().unwrap().contains("Pong!"));
+                assert!(results[5]["output"].as_str().unwrap().contains("そらさん"));
+                assert!(results[6]["output"].as_str().unwrap().contains("日本の首都"));
+                assert!(results[7]["output"].as_str().unwrap().contains("正解！"));
+                return Json(json!({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"checked"}]}]}));
+            }
+            let tools = body["tools"].as_array().unwrap();
+            let call = |suffix:&str, id:&str, args:Value| {
+                let tool = tools.iter().find(|t| t["name"].as_str().unwrap().ends_with(suffix)).unwrap();
+                json!({"type":"function_call","call_id":id,"name":tool["name"],"arguments":args.to_string()})
+            };
+            let output = match last["call_id"].as_str() {
+                None if last["content"] == "status" => vec![
+                    call("poll_votes_1_results","poll",json!({})),
+                    call("giveaway_draw_1_status","giveaway",json!({})),
+                    call("attendance_event_1_summary","attendance",json!({})),
+                    call("openai-provider_text_3_capabilities","capabilities",json!({})),
+                    call("ping_health_1_check","ping",json!({})),
+                    call("hello_greeting_1_greet","hello",json!({"name":"そら"})),
+                    call("quiz_questions_1_list","quiz",json!({})),
+                    call("quiz_questions_1_answer","grade",json!({"number":1,"text":"東京"})),
+                ],
+                None => {
+                    assert!(tools.len() > 16);
+                    vec![call("typst_document_1_render","draw",json!({"source":"Hello"}))]
+                }
+                Some("draw") => {
+                    assert!(last["output"][0]["text"].as_str().unwrap().contains("image1"));
+                    assert_eq!(last["output"][1]["type"],"input_image");
+                    vec![call("expressions_image_1_prepare","sticker",json!({"kind":"sticker","image":"image1","name":"こんにちは"}))]
+                }
+                Some("sticker") => {
+                    assert_eq!(last["output"][1]["type"], "input_image", "{last}");
+                    vec![json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"プレビューです"}]})]
+                }
+                _ => unreachable!(),
+            };
+            Json(json!({"status":"completed","output":output}))
+        }));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let plugins = [
+        "openai-provider",
+        "chat",
+        "typst",
+        "tex",
+        "time-tool",
+        "voicevox",
+        "voice-channel",
+        "dice",
+        "kaibun",
+        "senryu",
+        "poll",
+        "giveaway",
+        "attendance",
+        "hello",
+        "ping",
+        "quiz",
+        "expressions",
+    ];
+    let (mut app, mut grants) = official(tmp.path(), &base, &plugins).await?;
+    Arc::get_mut(&mut app.0).unwrap().responses.endpoint =
+        format!("{base}/v1/responses").parse()?;
+    for id in plugins {
+        assert!(
+            grants.keys().any(|op| op.starts_with(&format!("{id}/"))),
+            "{id} has no API"
+        );
+    }
+    grants.remove("chat/channel@1.model");
+    app.change(42, &app.view(42)?.revision, "chat", Change::Apis(grants))?;
+    run(&app, 1, 10, "chat enable", &[]).await?;
+    let Some(Reply::Attachments(mut files)) =
+        app.mention(42, 10, 1, "create".into(), pending()).await?
+    else {
+        panic!()
+    };
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].filename, "sticker.png");
+    let png = image::load_from_memory(&files[0].bytes)?.to_rgba8();
+    assert_eq!(png.dimensions(), (320, 320));
+    assert_eq!(png[(160, 0)][3], 0);
+    assert_eq!(png[(160, 160)][3], 255);
+    let button = app
+        .expression_controls(42, 10, 1, &mut files)
+        .pop()
+        .unwrap();
+    assert!(button.label.contains("こんにちは"));
+    let take = |channel, user| app.take_expression(42, channel, user, &button.custom_id);
+    assert!(take(10, 2).is_err());
+    assert!(take(11, 1).is_err());
+    assert_eq!(take(10, 1).unwrap().1, files[0].bytes);
+    assert!(take(10, 1).is_err());
+    let tomorrow = chrono::DateTime::<chrono::Utc>::from(
+        std::time::SystemTime::now() + std::time::Duration::from_secs(86400),
+    )
+    .format("%Y-%m-%d %H:%M")
+    .to_string();
+    for (name, args) in [
+        (
+            "poll create",
+            vec![("question", "Drink?"), ("choices", "tea|coffee")],
+        ),
+        ("giveaway start", vec![("prize", "tea"), ("minutes", "30")]),
+        (
+            "attendance create",
+            vec![
+                ("title", "party"),
+                ("start", tomorrow.as_str()),
+                ("capacity", "3"),
+            ],
+        ),
+    ] {
+        let source = app
+            .discord_commands(42)
+            .into_iter()
+            .find(|(c, _)| name.starts_with(&c.name))
+            .unwrap()
+            .1;
+        let values = args
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        let Reply::Embed { buttons, .. } =
+            app.run(42, command(1, 10, &source), name, values).await?
+        else {
+            panic!()
+        };
+        if name == "poll create" {
+            app.interact(
+                42,
+                crate::app::Actor::Discord(987654321),
+                &buttons[0].custom_id,
+                None,
+            )
+            .await?;
+        }
+    }
+    assert_eq!(
+        run(&app, 2, 10, "chat ask", &[("message", "status")]).await?,
+        "checked"
+    );
+    Ok(())
+}
+
+fn summary_response(sources: Value) -> Value {
+    let arguments = json!({"notes":[{"kind":"decision","text":"横幅は 80 mm","sources":sources}]});
+    json!({"status":"completed","output":[{"type":"function_call","call_id":"summary",
+        "name":"t0_record_summary","arguments":arguments.to_string()}]})
+}
+
+#[tokio::test]
+#[ignore = "requires the Rust wasm32-unknown-unknown target"]
+async fn hundreds_of_turns_preserve_minutes_and_validate_compaction_sources() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = Router::new().route(
+        "/v1/responses",
+        post(move |Json(body): Json<Value>| {
+            let tx = tx.clone();
+            let attempts = attempts.clone();
+            async move {
+                let summary = body["tools"][0]["name"] == "t0_record_summary";
+                tx.send(body).unwrap();
+                if summary {
+                    let first = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+                    // First try to cite a turn outside the segment being summarized.
+                    Json(summary_response(if first {
+                        json!([193])
+                    } else {
+                        json!([1, 192])
+                    }))
+                } else {
+                    Json(
+                        json!({"status":"completed","output":[{"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":"返事"}]}]}),
+                    )
+                }
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let open = || -> Result<App> {
+        let mut app = App::open(dir.path().into(), &[42], false, Default::default())?;
+        Arc::get_mut(&mut app.0).unwrap().responses.endpoint = endpoint.parse()?;
+        Ok(app)
+    };
+    let app = open()?;
+    install_chat(&app)?;
+    app.change(
+        42,
+        &app.view(42)?.revision,
+        "chat",
+        Change::Settings(
+            [
+                ("history_turns".into(), "384".into()),
+                ("auto_compact".into(), "true".into()),
+            ]
+            .into(),
+        ),
+    )?;
+    run(&app, 1, 10, "chat enable", &[]).await?;
+    // Seed a real saved channel so we can stress both Wasm boundaries without
+    // bypassing the host's per-minute request limits.
+    let mut data: Value = serde_json::from_slice(&app.0.storage.read(42)?.unwrap())?;
+    let turns: Vec<_> = (1..=383)
+        .map(|i| {
+            json!([
+                format!(
+                    "ユーザー はな\nメッセージID {}\n質問{i} {}",
+                    1000 + i,
+                    "猫".repeat(90)
+                ),
+                "返事".repeat(50)
+            ])
+        })
+        .collect();
+    let info: serde_json::Map<_, _> = (1..=383)
+        .map(|i| {
+            (
+                (i - 1).to_string(),
+                json!({"minute":i/2,"message_id":(1000+i).to_string()}),
+            )
+        })
+        .collect();
+    let history =
+        json!({"provider":data["openai-provider"]["installation"],"turns":turns,"info":info});
+    assert!((200_000..320 * 1024).contains(&history.to_string().len()));
+    data["chat"]["records"]["channels"]["10"] = json!(json!({"history":history}).to_string());
+    app.0.storage.commit(42, &serde_json::to_vec(&data)?)?;
+    drop(app);
+    let app = open()?;
+    let turn = |id: &str, minute: u64| crate::app::Turn {
+        text: "続き".into(),
+        metadata: json!({"author":{"user":"<@2>","display":"はな"},"message_id":id,
+            "channel":"<#10>","guild_id":"42","minute":minute})
+        .to_string(),
+        ..Default::default()
+    };
+    app.mention(42, 10, 2, turn("1384", 191), pending()).await?;
+    let body = requests.try_recv()?;
+    let raw = body["input"].as_array().unwrap();
+    assert_eq!(raw[0]["content"], "09:00");
+    assert!(raw[1]["content"].as_str().unwrap().contains("質問1 "));
+    assert_eq!(raw.len(), 383 * 2 + 192 + 1);
+    assert!(
+        raw.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("メッセージID 1384")
+    );
+    let before = app.0.storage.read(42)?;
+    assert!(
+        app.mention(42, 10, 2, turn("1385", 201), pending())
+            .await
+            .is_err()
+    );
+    let summary = requests.try_recv()?;
+    let transcript: Value = serde_json::from_str(summary["input"][0]["content"].as_str().unwrap())?;
+    assert_eq!(transcript.as_array().unwrap().len(), 192);
+    assert_eq!(app.0.storage.read(42)?, before);
+    app.mention(42, 10, 2, turn("1385", 201), pending()).await?;
+    requests.try_recv()?;
+    let body = requests.try_recv()?;
+    let input = body["input"].as_array().unwrap();
+    let summary = input[0]["content"].as_str().unwrap();
+    assert!(summary.contains("decision") && summary.contains(r#""message_ids":["1001","1192"]"#));
+    assert_eq!(input[1]["content"], "10:36");
+    assert!(input[2]["content"].as_str().unwrap().contains("質問193 "));
+    assert_eq!(input[input.len() - 2]["content"], "12:21");
+    assert_eq!(input[input.len() - 3]["content"], "返事");
+    assert!(
+        input.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("はな")
+    );
+    drop(app);
+    let app = open()?;
+    app.mention(42, 10, 2, turn("1386", 201), pending()).await?;
+    let body = requests.try_recv()?;
+    assert_eq!(body["input"][0]["content"], summary);
+    assert_eq!(
+        body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["content"] == "12:21")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the Rust wasm32-unknown-unknown target"]
+async fn ordinary_channel_posts_keep_only_opaque_images_and_do_not_invoke_ai() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    let server = Router::new().route(
+        "/v1/responses",
+        post(move |Json(body): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                tx.send(body).unwrap();
+                Json(
+                    json!({"status":"completed","output":[{"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":"返事"}]}]}),
+                )
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let open = || -> Result<App> {
+        let mut app = App::open(dir.path().into(), &[42], false, Default::default())?;
+        Arc::get_mut(&mut app.0).unwrap().responses.endpoint = endpoint.parse()?;
+        app.set_message_content(true);
+        Ok(app)
+    };
+    let app = open()?;
+    install_chat(&app)?;
+    app.change(
+        42,
+        &app.view(42)?.revision,
+        "chat",
+        Change::Settings(
+            [
+                ("history_turns".into(), "384".into()),
+                ("guild_note".into(), "共通ルール".into()),
+            ]
+            .into(),
+        ),
+    )?;
+    run(&app, 1, 10, "chat enable", &[]).await?;
+    assert!(app.collects_history(42, 10)?);
+    assert!(!app.collects_history(42, 11)?);
+    let post = crate::app::Turn {
+        passive: true,
+        message_id: Some(884),
+        text: "公開チャンネルの写真".into(),
+        metadata: json!({"author":{"display":"はな"},"message_id":"884","minute":60}).to_string(),
+        attachments: serde_json::from_value(json!([{
+            "id":"5","filename":"x.png","content_type":"image/png","size":45,
+            "url":"https://cdn.discordapp.com/attachments/10/5/x.png?hm=not-stored","proxy_url":""
+        }]))?,
+        ..Default::default()
+    };
+    assert!(app.mention(42, 10, 2, post, pending()).await?.is_none());
+    assert!(requests.is_empty());
+    let saved = app.0.storage.read(42)?.unwrap();
+    assert!(!std::str::from_utf8(&saved)?.contains("not-stored"));
+    let data: Value = serde_json::from_slice(&saved)?;
+    assert_eq!(data["chat"]["records"]["images"]["10"][0]["message"], 884);
+    drop(app);
+    let app = open()?;
+    run(&app, 1, 11, "chat enable", &[]).await?;
+    app.mention(42, 11, 2, "別チャンネル".into(), pending())
+        .await?;
+    run(&app, 2, 10, "chat ask", &[("message", "個人")]).await?;
+    for _ in 0..2 {
+        let body = requests.try_recv()?.to_string();
+        assert!(body.contains("共通ルール") && !body.contains("写真"));
+    }
+    app.mention(42, 10, 3, "さっきの話".into(), pending())
+        .await?;
+    let body = requests.try_recv()?;
+    assert_eq!(body["input"][1]["content"], "10:00");
+    assert!(
+        body["input"][2]
+            .to_string()
+            .contains("公開チャンネルの写真")
+    );
+    assert_eq!(body["input"][3]["content"], "さっきの話");
+    run(&app, 1, 10, "chat clear", &[]).await?;
+    let saved: Value = serde_json::from_slice(&app.0.storage.read(42)?.unwrap())?;
+    assert!(saved["chat"]["records"]["images"]["10"].is_null());
+    run(&app, 1, 10, "chat disable", &[]).await?;
+    assert!(!app.collects_history(42, 10)?);
     Ok(())
 }

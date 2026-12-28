@@ -7,6 +7,9 @@ speaker: 1
 # @description VC の入退室、接続・切断とシステム通知を読み上げます。入退室時に表示名を音声合成先へ送信します。
 system_read: true
 
+# @description 同じチャンネルで Nelfie が公開した通常の返信を既定の話者で読み上げます。個人宛ての非公開応答と進捗は含みません。
+bot_read: true
+
 # @description サーバー共通の読み辞書。単語=読み をセミコロンで区切ります。例 Nelfie=ネルフィ;VC=ブイシー
 # @pattern ^[^;=\s]{1,36}=[^;=\s]{1,48}(;[^;=\s]{1,36}=[^;=\s]{1,48})*$
 dictionary: ""

@@ -132,6 +132,10 @@ impl Voice {
         }
     }
 
+    pub(crate) fn bot_id(&self) -> u64 {
+        self.bot
+    }
+
     pub(crate) fn channel(&self, guild: u64, user: u64) -> Option<u64> {
         self.guilds
             .lock()

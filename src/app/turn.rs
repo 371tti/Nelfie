@@ -1,9 +1,12 @@
 // Discord supplies all targets. A guest can retain an opaque image reference,
 // never a signed CDN URL or the raw bytes of another conversation.
 use super::{Actor, App, Invocation, policy, revision};
-use crate::services::{UserError, body};
+use crate::services::UserError;
+mod discord;
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub(super) use discord::fetch;
+pub(crate) use discord::{ImageSource, image_media};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -17,8 +20,14 @@ use twilight_model::channel::Attachment;
 pub(crate) struct Turn {
     pub text: String,
     pub requires_context: bool,
+    pub passive: bool,
     pub metadata: String,
     pub attachments: Vec<Attachment>,
+    pub reply_images: Vec<Attachment>,
+    pub message_id: Option<u64>,
+    pub reply_id: Option<u64>,
+    pub http: Option<Arc<twilight_http::Client>>,
+    pub image_sources: std::sync::OnceLock<Vec<ImageSource>>,
     pub progress: Option<mpsc::Sender<String>>,
     pub display: crate::runtime::DisplayHint,
 }
@@ -35,14 +44,14 @@ impl From<&str> for Turn {
 #[derive(Clone, Eq, PartialEq, PartialOrd, Ord)]
 pub(super) struct Scope {
     guild: u64,
-    revision: String,
-    channel: u64,
-    private: Option<String>,
+    pub(super) revision: String,
+    pub(super) channel: u64,
+    pub(super) private: Option<String>,
 }
 
 impl Scope {
     pub(super) fn new(guild: u64, call: &Invocation, actor: &Actor) -> Self {
-        let private = call.command.uses.iter().any(|s| s == policy::PERSONAL);
+        let private = call.command.private_reply();
         Self {
             guild,
             revision: call.revision.clone(),
@@ -118,6 +127,7 @@ impl Conversations {
     }
 }
 
+pub(super) const MAX_INPUT_IMAGES: usize = 12;
 const MAX_IMAGE: usize = 4 << 20;
 const CACHE_BYTES: usize = 64 << 20;
 const TTL: Duration = Duration::from_secs(30 * 60);
@@ -143,11 +153,34 @@ fn valid_image(media: &str, bytes: &[u8]) -> bool {
 }
 
 impl Images {
+    pub(super) fn source(&self, scope: &Scope, id: &str) -> Result<Vec<u8>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|i| i.id == id && i.scope == *scope && i.created.elapsed() < TTL)
+            .map(|i| i.bytes.clone())
+            .ok_or_else(|| {
+                UserError(
+                    "この会話から画像を参照できません。期限切れの場合は画像を再送してください。"
+                        .into(),
+                )
+                .into()
+            })
+    }
+
     pub(super) fn insert(&self, scope: &Scope, media: &str, bytes: &[u8]) -> Option<String> {
         if bytes.len() > MAX_IMAGE || !valid_image(media, bytes) {
             return None;
         }
+        let id = format!("nelfie:{}", revision());
+        self.cache(scope, id.clone(), media, bytes.to_vec());
+        Some(id)
+    }
+
+    fn cache(&self, scope: &Scope, id: String, media: &str, bytes: Vec<u8>) {
         let mut images = self.0.lock().unwrap();
+        images.retain(|i| i.id != id || i.scope != *scope);
         let mut size = bytes.len() + images.iter().map(|i| i.bytes.len()).sum::<usize>();
         while size > CACHE_BYTES
             || images.len() >= 512
@@ -155,70 +188,20 @@ impl Images {
         {
             size -= images.pop_front().unwrap().bytes.len();
         }
-        let id = format!("nelfie:{}", revision());
         images.push_back(Image {
-            id: id.clone(),
+            id,
             scope: scope.clone(),
             created: Instant::now(),
             media: media.to_owned(),
-            bytes: bytes.to_owned(),
+            bytes,
         });
-        Some(id)
-    }
-
-    pub(super) async fn context(
-        &self,
-        client: &reqwest::Client,
-        scope: &Scope,
-        turn: &Turn,
-    ) -> Result<Value> {
-        let mut images = Vec::new();
-        for file in &turn.attachments {
-            let Some(media) = file
-                .content_type
-                .as_deref()
-                .filter(|m| m.starts_with("image/"))
-            else {
-                continue;
-            };
-            ensure!(
-                file.size <= MAX_IMAGE as u64
-                    && images.len() < 4
-                    && matches!(media, "image/png" | "image/jpeg" | "image/webp"),
-                UserError(
-                    "画像は PNG・JPEG・WebP を 1 枚 4 MiB 以内、合計 4 枚まで送れます。".into()
-                )
-            );
-            let url = reqwest::Url::parse(&file.url)?;
-            ensure!(
-                url.origin().ascii_serialization() == "https://cdn.discordapp.com"
-                    && ["attachments", "ephemeral-attachments"]
-                        .iter()
-                        .any(|path| url
-                            .path()
-                            .starts_with(&format!("/{path}/{}/{}/", scope.channel, file.id))),
-                UserError("Discord の添付画像を確認できません。".into())
-            );
-            let failure =
-                || UserError("添付画像を読み込めませんでした。画像を再送してください。".into());
-            let response = client
-                .get(url)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-                .map_err(|_| failure())?;
-            let bytes = body(response, MAX_IMAGE).await.map_err(|_| failure())?;
-            images.push(self.insert(scope, media, &bytes).ok_or_else(failure)?);
-        }
-        Ok(json!({"metadata":turn.metadata,"images":images}))
     }
 
     // Resolve only typed image parts, newest first. Old images may have expired
     // or been evicted. Their captions and editable source remain usable.
     pub(super) fn resolve(&self, scope: Option<&Scope>, request: &mut Value) -> Result<()> {
         let mut budget = 24 << 20;
-        let mut remaining = 12;
+        let mut remaining = MAX_INPUT_IMAGES;
         let Some(input) = request.get_mut("input").and_then(Value::as_array_mut) else {
             return Ok(());
         };
@@ -251,7 +234,7 @@ impl Images {
                     remaining -= 1;
                     json!({"type":"input_image","image_url":format!("data:{};base64,{}",image.media, STANDARD.encode(&image.bytes)),"detail":"auto"})
                 } else {
-                    json!({"type":"input_text","text":"[画像の参照期限または入力上限を超えたため省略]"})
+                    json!({"type":"input_text","text":"[画像を取得できないか入力上限を超えたため省略]"})
                 };
             }
         }
@@ -310,6 +293,7 @@ mod tests {
                 ..scope.clone()
             },
         ] {
+            assert!(images.source(&other, &image).is_err());
             let mut copy = request.clone();
             images.resolve(Some(&other), &mut copy).unwrap();
             assert!(!copy.to_string().contains("base64"));
@@ -318,6 +302,7 @@ mod tests {
         malicious["input"][0]["content"][1]["image_url"] = json!("https://example.com/");
         assert!(images.resolve(Some(&scope), &mut malicious).is_err());
         images.0.lock().unwrap()[0].created -= TTL;
+        assert!(images.source(&scope, &image).is_err());
         let mut expired = request;
         images.resolve(Some(&scope), &mut expired).unwrap();
         assert!(!expired.to_string().contains("base64"));
@@ -341,7 +326,10 @@ mod tests {
             let turn=Turn{attachments:serde_json::from_value(json!([{
                 "id":"5","filename":"x.png","content_type":"image/png","size":45,"url":url,"proxy_url":""
             }])).unwrap(),..Default::default()};
-            let error = images.context(&client, &scope, &turn).await.unwrap_err();
+            let error = images
+                .context(|url| fetch(&client, url), &scope, &turn, false, vec![])
+                .await
+                .unwrap_err();
             assert!(error.to_string().contains("確認できません"));
         }
     }

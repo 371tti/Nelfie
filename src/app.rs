@@ -1,12 +1,13 @@
 mod calls;
 mod dependencies;
 mod detection;
+pub(crate) mod expressions;
 mod records;
 mod responses;
 mod turn;
 pub(crate) mod updates;
 pub use calls::Access;
-pub(crate) use turn::Turn;
+pub(crate) use turn::{Turn, image_media};
 mod interaction;
 #[cfg(test)]
 mod testing;
@@ -377,6 +378,8 @@ struct Core {
     external: Semaphore,
     conversations: turn::Conversations,
     images: turn::Images,
+    conversions: Arc<Semaphore>,
+    previews: expressions::Previews,
     responses: responses::Responses,
     voice: std::sync::OnceLock<voice::Hub>,
     message_content: std::sync::OnceLock<bool>,
@@ -416,6 +419,8 @@ impl App {
             external: Semaphore::new(6),
             conversations: Default::default(),
             images: Default::default(),
+            conversions: Arc::new(Semaphore::new(2)),
+            previews: Default::default(),
             responses: responses::Responses::new()?,
             voice: Default::default(),
             message_content: Default::default(),
@@ -881,10 +886,7 @@ impl App {
                     .commands
                     .iter()
                     .find(|c| c.registered_name(&p.saved.aliases) == name)?;
-                Some((
-                    p.revision.clone(),
-                    cmd.uses.iter().any(|op| op == policy::PERSONAL),
-                ))
+                Some((p.revision.clone(), cmd.private_reply()))
             })
             .map(|(source, private)| DiscordRequest {
                 source,
@@ -1044,7 +1046,11 @@ impl App {
         );
         // Access holds the turn during execution. A VC subscription retains
         // the invocation, but must not keep Discord's progress sender alive.
-        input.display = call.turn.take().map(|t| t.display.clone());
+        input.display = call.turn.as_ref().map(|t| t.display.clone());
+        input.passive = call.turn.as_ref().is_some_and(|t| t.passive);
+        if !conversation {
+            call.turn = None;
+        }
         input.settings = std::mem::take(&mut call.settings);
         input.state = std::mem::take(&mut call.state);
         input.can_manage = call.can_manage;

@@ -3,11 +3,15 @@
 # @required
 prompt: "あなたは Discord の会話に参加する Nelfie です。相手の言語で簡潔に応答してください。"
 
-# @description 保持する会話の往復数。保存容量を超えると古い往復から除きます。0 でも明示的に保存した固定メモは使えます。
+# @description 保持する履歴の件数。通常投稿は1件、質問と回答は合わせて1件です。長文は容量の上限が先に適用されます。0 でも明示的に保存した固定メモは使えます。
 # @min 0
-# @max 16
+# @max 1024
 # @required
-history_turns: 6
+history_turns: 384
 
-# @description 古い会話を自動で要約します。履歴上限が 2 往復以上のときに利用でき、圧縮のたびに追加の推論料金がかかります。
-auto_compact: false
+# @description 件数の上限または 320 KiB に達したら古い半分を出典付きで要約し、直近の半分を残します。圧縮ごとに追加の推論料金がかかります。
+auto_compact: true
+
+# @description サーバー共通の固定メモ。すべてのチャンネルと個人の質問で AI に送る情報だけを記入してください。
+# @pattern ^.{0,600}$
+guild_note: ""

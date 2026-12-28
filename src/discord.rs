@@ -7,6 +7,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 mod chat;
+mod expressions;
 pub(crate) mod global;
 pub(crate) mod notice;
 mod options;
@@ -312,6 +313,12 @@ async fn respond(
         return Ok(());
     };
     let (guild, user) = (guild.get(), user.get());
+    if let Some(InteractionData::MessageComponent(data)) = &interaction.data
+        && data.custom_id.starts_with("expr:")
+    {
+        return expressions::confirm(&app, &http, &interaction, guild, user, &data.custom_id).await;
+    }
+    use twilight_util::snowflake::Snowflake;
     let client = http.interaction(interaction.application_id);
     let author = interaction.author().map(|user| {
         chat::author(
@@ -484,7 +491,7 @@ async fn respond(
     {
         let (sender, mut updates) = tokio::sync::mpsc::channel(1);
         let turn = crate::app::Turn {
-            metadata: serde_json::json!({"author":author,"mentions":users,"channel":format!("<#{channel}>"), "guild_id":guild.to_string()}).to_string(),
+            metadata: serde_json::json!({"author":author,"mentions":users,"channel":format!("<#{channel}>"), "guild_id":guild.to_string(), "interaction_id":interaction.id.to_string(), "minute":interaction.id.timestamp()/60_000}).to_string(),
             attachments: uploads,
             progress: Some(sender),
             display: display.clone(),
@@ -539,6 +546,7 @@ async fn respond(
         .update_response(&interaction.token)
         .allowed_mentions(Some(&mentions));
     let heading = notice::heading(&reply, &display);
+    let body = notice::spoken_reply(&reply, private, heading).map(str::to_owned);
     let subtext = notice::subtext(&display);
     let sent = match reply {
         Reply::Text(text) if subtext.is_some() => {
@@ -548,9 +556,11 @@ async fn respond(
         Reply::Form { .. } => unreachable!("only a button can open a modal"),
         Reply::Attachments(mut files) => {
             let caption = chat::caption(files[0].caption.take(), subtext);
+            let components = expressions::buttons(&app, guild, channel, user, &mut files);
             update
                 .content(caption.as_deref())
                 .embeds(Some(&[]))
+                .components(Some(&components))
                 .attachments(&attachments(files))
                 .await
         }
@@ -574,6 +584,8 @@ async fn respond(
         }
     } else if !private && let Some(text) = heading {
         app.voice_notice(guild, channel, user, text.to_owned());
+    } else if let Some(body) = body {
+        app.voice_reply(guild, channel, &body);
     }
     Ok(())
 }
@@ -708,13 +720,16 @@ pub async fn run(
                             tokio::spawn(async move {
                                 match app.watch_reply(watch, author, text).await {
                                     Ok(Some(reply)) => {
-                                        if chat::send_detection(&http, channel, original, reply)
+                                        match chat::send_detection(&http, channel, original, reply)
                                             .await
-                                            .is_err()
                                         {
-                                            eprintln!(
+                                            Ok(Some(text)) => {
+                                                app.voice_reply(guild, channel.get(), &text)
+                                            }
+                                            Ok(None) => (),
+                                            Err(_) => eprintln!(
                                                 "Guild {guild} で検知結果を送信できませんでした"
-                                            );
+                                            ),
                                         }
                                     }
                                     Ok(None) => {}
@@ -723,7 +738,9 @@ pub async fn run(
                             });
                         }
                     }
-                    let Some(turn) = chat::incoming(guild, bot.get(), &message) else {
+                    let collect =
+                        content && app.collects_history(guild, message.channel_id.get())?;
+                    let Some(turn) = chat::incoming(guild, bot.get(), &message, collect) else {
                         continue;
                     };
                     let (app, http) = (app.clone(), http.clone());

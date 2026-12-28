@@ -220,6 +220,15 @@ mod commands {
             .field("Speed", format!("{:.2} 倍", voice.speed), true)
             .field("Pitch", format!("{:+.2}", voice.pitch), true)
             .field(
+                "Bot Replies",
+                if ctx.setting("bot_read")? == "true" {
+                    "オン"
+                } else {
+                    "オフ"
+                },
+                true,
+            )
+            .field(
                 "Announcements",
                 if ctx.setting("system_read")? == "true" {
                     "オン"
@@ -258,7 +267,10 @@ mod commands {
     )]
     fn join(ctx: &Context) -> Result<CommandResponse, String> {
         let Some(message) = &ctx.message else {
-            return ctx.listen(ctx.setting("system_read")? == "true");
+            return ctx.listen(
+                ctx.setting("system_read")? == "true",
+                ctx.setting("bot_read")? == "true",
+            );
         };
         let text = spoken_text(message);
         if text.is_empty() {

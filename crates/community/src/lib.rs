@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub type Reply = Result<CommandResponse, String>;
 pub const LIMIT: usize = 1000;
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoArgs {}
+
 pub fn now() -> u64 {
     nelfie_sdk::unix_time().as_secs()
 }

@@ -21,6 +21,9 @@ impl super::Saved {
 pub(super) struct Records {
     personal: BTreeMap<String, String>,
     channels: BTreeMap<u64, String>,
+    // Only the host can associate an opaque image handle with a Discord post.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) images: BTreeMap<u64, Vec<super::turn::ImageSource>>,
     pub(super) mentions: BTreeMap<u64, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) watches: BTreeMap<u64, String>,
@@ -50,8 +53,27 @@ impl Records {
         }
         if grants.contains(policy::CHANNEL) {
             self.channels.clone_from(&old.channels);
+            if grants.contains(policy::CONTEXT) {
+                self.images.clone_from(&old.images);
+            }
         }
         // A different package must explicitly re-subscribe to incoming messages.
+    }
+
+    fn retain_images(
+        &mut self,
+        channel: u64,
+        value: &str,
+        updated: Option<&Vec<super::turn::ImageSource>>,
+    ) {
+        let stored = self.images.remove(&channel);
+        let mut images = updated.cloned().or(stored).unwrap_or_default();
+        images.retain(|image| value.contains(&image.reference));
+        if !images.is_empty() {
+            // The provider can use at most the newest twelve images.
+            images.drain(..images.len().saturating_sub(super::turn::MAX_INPUT_IMAGES));
+            self.images.insert(channel, images);
+        }
     }
 
     fn write<K: Ord>(
@@ -201,6 +223,14 @@ impl App {
             );
         }
         if matches!(output, Output::Mentions(true, _)) {
+            if call.command.uses.iter().any(|s| s == policy::HISTORY) {
+                ensure!(
+                    self.0.message_content.get() != Some(&false),
+                    UserError(
+                        "通常投稿の記録には Discord の Message Content Intent が必要です。".into()
+                    )
+                );
+            }
             let channel = snapshot.as_ref().unwrap().channel;
             ensure!(
                 !next
@@ -216,9 +246,15 @@ impl App {
             .filter(|p| p.revision == call.revision)
             .context("設定が変更されました")?;
         if writes {
-            output = snapshot
-                .unwrap()
-                .apply(&mut plugin.saved, &call.command.name, output)?;
+            let snapshot = snapshot.unwrap();
+            if let Output::SaveChannel(value, ..) = &output {
+                let sources = call.turn.as_ref().and_then(|turn| turn.image_sources.get());
+                plugin
+                    .saved
+                    .records
+                    .retain_images(snapshot.channel, value, sources);
+            }
+            output = snapshot.apply(&mut plugin.saved, &call.command.name, output)?;
             // The reply and a staged profile change are one transaction. A host may
             // have reduced its limit since the data was last saved. Allow cleanup.
             let budget = self.budget(&call.package.manifest);
@@ -235,6 +271,17 @@ impl App {
         next.commit(&self.0.storage, guild)?;
         *state = next;
         Ok((output, controls))
+    }
+
+    pub(crate) fn collects_history(&self, guild: u64, channel: u64) -> Result<bool> {
+        Ok(self.guild(guild)?.plugins.values().any(|p| {
+            p.saved.enabled
+                && p.saved.records.mentions.get(&channel).is_some_and(|name| {
+                    p.package.manifest.commands.iter().any(|cmd| {
+                        cmd.name == *name && cmd.uses.iter().any(|id| id == policy::HISTORY)
+                    })
+                })
+        }))
     }
 
     pub(crate) async fn mention(
@@ -263,18 +310,24 @@ impl App {
                 })
                 .context("購読設定が不正です")?;
             // A subscription to text mentions alone does not authorize new event types.
-            if turn.requires_context && !cmd.uses.iter().any(|s| s == policy::CONTEXT) {
+            if (turn.requires_context && !cmd.uses.iter().any(|s| s == policy::CONTEXT))
+                || (turn.passive && !cmd.uses.iter().any(|s| s == policy::HISTORY))
+            {
                 return Ok(None);
             }
             Invocation::new(plugin, cmd.clone(), String::new())
         };
         call.channel = Some(channel);
+        if turn.passive {
+            // Recording a public post never needs the author's private preferences.
+            call.command.uses.retain(|s| s != policy::SETTINGS);
+        }
         let input = Input {
             message: Some(turn.text.clone()),
             ..Default::default()
         };
+        let show_typing = !turn.passive && call.command.uses.iter().any(|s| s == policy::TYPING);
         call.turn = Some(std::sync::Arc::new(turn));
-        let show_typing = call.command.uses.iter().any(|s| s == policy::TYPING);
         let actor = Actor::Discord(author);
         let run = self.execute(
             guild,

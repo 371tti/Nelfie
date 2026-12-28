@@ -278,6 +278,7 @@ async fn dedicated_sync_recovers_a_lost_write_response_and_repairs_drift() -> Re
     let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
     let desired = definitions(
         &[crate::Command {
+            private: false,
             name: "test".into(),
             description: "テスト".into(),
             uses: vec![],

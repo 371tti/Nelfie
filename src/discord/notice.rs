@@ -36,7 +36,13 @@ pub(super) fn progress(text: String) -> Embed {
     card("In Progress", text).color(WAITING).build()
 }
 
-pub(crate) fn voice(vc: u64, channel: u64, announcements: bool, connected: bool) -> Reply {
+pub(crate) fn voice(
+    vc: u64,
+    channel: u64,
+    announcements: bool,
+    replies: bool,
+    connected: bool,
+) -> Reply {
     let mut status = if connected {
         card(
             "Already Connected",
@@ -52,6 +58,7 @@ pub(crate) fn voice(vc: u64, channel: u64, announcements: bool, connected: bool)
     for (name, value) in [
         ("Voice Channel", format!("<#{vc}>")),
         ("Text Channel", format!("<#{channel}>")),
+        ("Bot Replies", if replies { "オン" } else { "オフ" }.into()),
         (
             "Announcements",
             if announcements { "オン" } else { "オフ" }.into(),
@@ -69,7 +76,23 @@ pub(super) fn subtext(display: &crate::runtime::DisplayHint) -> Option<&String> 
     }
 }
 
-// Speak only an explicit public heading, never the arbitrary response body.
+// A system notice has its own opt-in and only reads its heading.
+// Authored embeds (including errors and configuration panels) stay silent.
+pub(super) fn spoken_reply<'a>(
+    reply: &'a Reply,
+    private: bool,
+    heading: Option<&str>,
+) -> Option<&'a str> {
+    if private || heading.is_some() {
+        return None;
+    }
+    match reply {
+        Reply::Text(text) | Reply::Buttons { content: text, .. } => Some(text),
+        Reply::Attachments(files) => files.first()?.caption.as_deref(),
+        _ => None,
+    }
+}
+
 // A failed invocation or private reply must not deliver a staged announcement.
 pub(super) fn heading<'a>(
     reply: &Reply,
@@ -94,10 +117,20 @@ mod tests {
         let display = DisplayHint::default();
         let reply = Reply::Text("個人設定の内容".into());
         assert_eq!(heading(&reply, &display), None);
+        assert_eq!(spoken_reply(&reply, true, None), None);
+        assert_eq!(
+            spoken_reply(&Reply::Text("公開".into()), false, None),
+            Some("公開")
+        );
+        assert_eq!(
+            spoken_reply(&super::super::failure("失敗".into()), false, None),
+            None
+        );
         display
             .set(Presentation::Notice("Voice Updated".into()))
             .unwrap();
         assert_eq!(heading(&reply, &display), Some("Voice Updated"));
+        assert_eq!(spoken_reply(&reply, false, heading(&reply, &display)), None);
         assert_eq!(
             heading(&super::super::failure("失敗".into()), &display),
             None

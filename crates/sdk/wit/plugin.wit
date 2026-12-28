@@ -1,4 +1,4 @@
-package nelfie:plugin@0.7.0;
+package nelfie:plugin@0.7.1;
 
 interface interactions {
     record button {
@@ -26,6 +26,11 @@ interface interactions {
     present: func(style: presentation) -> result<_, string>;
     // Opt in for this voice session only. Requires discord.voice.announcements.
     enable-announcements: func() -> result<_, string>;
+    // Include final public text replies from this bot in the subscribed channel.
+    enable-replies: func();
+
+    // Store a passive channel observation without producing a response.
+    record-channel: func(value: string) -> result<_, string>;
 
     // Staged on the current response. No message is sent from the guest.
     add-button: func(item: button) -> result<_, string>;

@@ -15,6 +15,35 @@ mod commands {
         winners: Option<Vec<u64>>,
     }
 
+    #[derive(Serialize, schemars::JsonSchema)]
+    struct Status {
+        prize: String,
+        open: bool,
+        deadline_unix: u64,
+        slots: usize,
+        entrants: usize,
+        winner_ids: Option<Vec<String>>,
+    }
+
+    /// このチャンネルの抽選の応募人数、締切、当選枠と発表済みの当選者 ID を返します。抽選は実行せず、募集がなければ null。
+    #[provide(
+        path = "giveaway/draw@1.status",
+        discoverable,
+        uses = "storage.channel"
+    )]
+    fn draw_status(ctx: &Context, _: NoArgs) -> Result<Option<Status>, String> {
+        Ok(read::<Giveaway>(ctx)?.map(|event| Status {
+            prize: event.prize,
+            open: event.round.open(),
+            deadline_unix: event.round.deadline,
+            slots: event.count,
+            entrants: event.entrants.len(),
+            winner_ids: event
+                .winners
+                .map(|ids| ids.iter().map(u64::to_string).collect()),
+        }))
+    }
+
     impl Giveaway {
         fn card(&self) -> Embed {
             let mut card = Embed::new(match &self.winners {

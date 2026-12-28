@@ -1,6 +1,6 @@
 [package]
 name = "giveaway"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 description = "ボタンで応募を受け付け、締切後に重複のない抽選を行います。当選結果は保存されます。"
 
@@ -11,3 +11,4 @@ crate-type = ["cdylib"]
 nelfie-sdk = { path = "../../crates/sdk" }
 nelfie-community = { path = "../../crates/community" }
 serde = { version = "1", features = ["derive"] }
+schemars = "1.2"

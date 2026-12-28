@@ -18,6 +18,7 @@ chacha20poly1305 = "0.10"
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 jsonschema = { version = "0.62", default-features = false }
 parking_lot = { version = "0.12", features = ["arc_lock"] }
 pollster = "0.4"
@@ -41,7 +42,7 @@ twilight-gateway = "0.18"
 twilight-http = "0.18"
 twilight-model = "0.18"
 twilight-validate = "0.18"
-twilight-util = { version = "0.18", features = ["builder"] }
+twilight-util = { version = "0.18", features = ["builder", "snowflake"] }
 wasmtime = { version = "=50.0.3", default-features = false, features = ["anyhow", "async", "component-model", "cranelift", "runtime", "std"] }
 wit-component = "=0.262.0"
 zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }

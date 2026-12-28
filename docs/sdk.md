@@ -1,6 +1,6 @@
 # Nelfie プラグイン SDK
 
-Nelfie の `v0.3` ブランチは Rust SDK と WIT の 0.7.0 を使います。プラグインの ID とバージョンは Cargo、コマンドと API は Rust、管理画面に出す設定は `config.yaml` で定義します。
+Nelfie の `v0.3` ブランチは Rust SDK と WIT の 0.7.1 を使います。プラグインの ID とバージョンは Cargo、コマンドと API は Rust、管理画面に出す設定は `config.yaml` で定義します。
 
 ## fork から最初のプラグインを作る
 
@@ -130,6 +130,8 @@ mod commands {
 
 `#[command(path = "quiz list")]` は `/quiz list`、`#[command(path = "quiz play answer")]` は `/quiz play answer` を登録します。関数名は自由です。共有するルートは Discord で1件にまとめ、導入時の改名は配下のすべての操作に適用します。単独の `/quiz` と `/quiz list` の併用や、同じ階層での名前の衝突はビルド時にエラーになります。
 
+`#[command(path = "chat profile", private)]` のように指定すると Discord で実行者本人にだけ応答を表示します。非公開の応答は VC で読み上げません。`storage.personal` を使うコマンドは常に非公開です。
+
 ### プラグイン間 API
 
 `#[provide]` で操作を公開できます。コマンドと同じ処理を公開する場合は `#[command(api = "typst/document@1.render", output = "file", discoverable)]` のように指定します。必須の接続先と、実行時に選べる任意 API のどちらも同じ `ctx.call()` で呼び出せます。[API の宣言と利用例](plugin-api.md)と [Chat のツールとして許可する手順](tools.md)を参照してください。
@@ -138,9 +140,16 @@ mod commands {
 
 ### 会話の画像と進捗
 
-- `uses = "discord.context"` を宣言すると `ctx.json("discord.context", &serde_json::json!({}))` で一度だけ発言者・返信元などの情報（`metadata` 文字列）と添付画像の参照（`images` 配列）を取得できます。添付だけの投稿では `ctx.message` の本文が空になることがあります。
+- `uses = "discord.context"` を宣言すると `ctx.json("discord.context", &serde_json::json!({}))` で一度だけ発言者・返信元などの情報（`metadata` 文字列）と添付画像の参照（`images` 配列）を取得できます。Discord では `metadata` に発言時刻 `minute`（Unix 時刻の分単位）と、投稿の `message_id` またはコマンドの `interaction_id` が含まれます。引数に `{"reply_images":true}` を指定すると、今回の投稿に画像がないときは同じチャンネルの返信元の添付画像を参照できます。[画像の受け渡し](plugin-api.md#画像を引数で受け取る)にも使えます。添付だけの投稿では `ctx.message` の本文が空になることがあります。
 - API が返した `ApiOutput::Attachment(file)` は `ctx.image_ref(&file)?` で同じ会話内の画像参照にできます。プレビューできない場合は `None` です。Discord へ送る先頭の添付には `ctx.caption(&file, "完成した図です")?` で本文を付けられます。
 - `uses = "discord.progress"` を宣言すると `ctx.progress("図を作成しています…")?` で処理中の返信を更新できます。最大 4 回、各 200 文字です。公開範囲は変わりません。進捗の送信が追いつかない場合は最終結果を優先します。
+
+### チャンネルの会話を記録する
+
+公開のメンション購読コマンドに `discord.messages.history`、`discord.mentions`、`discord.context`、`storage.channel` を宣言します。管理者がそのチャンネルで購読を開始した後の投稿だけが届きます。[Chat の実装](../plugins/chat/src/lib.rs)も参照してください。
+
+- `discord.context` の戻り値で `passive` が真のときは通常投稿の記録です。`ctx.record_channel(&json)` でチャンネル記録を保存するか `CommandResponse::Ignore` を返します。返信、進捗、推論や他の API の呼び出し、個人設定の更新は許可されません。
+- `{"restore_images":true}` を付けると、Core が同じチャンネルで保存した参照元を使います。通常投稿ではダウンロードを行わず、次回の呼びかけ時に履歴の画像を復元します。参照を保存データから取り除くと参照元も消えます。プラグインから URL や復元対象の投稿 ID を指定することはできません。
 
 ### チャンネルの新着本文を受け取る
 
@@ -204,7 +213,7 @@ Discord のコマンドでテキストを返す前に、次のどちらかを 1 
 - `ctx.notice("Dictionary Updated")?` はシステム通知の見出しを指定します。公開のコマンド応答が送信に成功すると、読み上げが有効な VC に見出しだけが届きます。独自の `Embed` を返す場合はタイトルと一致させてください。見出しに個人設定や秘密情報を含めないでください。
 - `ctx.subtext("model: gpt-6-luna time: 842 ms")?` は会話の本文を通常のメッセージとして送り、末尾に小さな補足を加えます。添付の説明とメンションへの回答でも使えます。
 
-VC 接続時に通知を受け取るには、`discord.voice.announcements` を宣言して `ctx.listen(true)` を返します。対象の通知と権限は [VC 接続と個人設定](plugin-resources.md#vc-接続と個人設定) を参照してください。
+VC 接続時に `ctx.listen(announcements, replies)` を返します。第 1 引数は入退室とシステム通知（`discord.voice.announcements` が必要）、第 2 引数は Bot 自身の公開返信です。対象の通知と権限は [VC 接続と個人設定](plugin-resources.md#vc-接続と個人設定) を参照してください。
 
 ### ボタンとフォームを書く
 

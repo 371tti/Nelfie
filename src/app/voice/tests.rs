@@ -196,7 +196,10 @@ async fn speech_reaches_songbird_before_synthesis_finishes() -> Result<()> {
         .await?;
     assert!(matches!(
         reply,
-        super::Output::Voice(super::VoiceAction::Listen { .. })
+        super::Output::Voice(super::VoiceAction::Listen {
+            announcements: true,
+            replies: true
+        })
     ));
     // Discord waits for the progress channel to close before sending the final
     // reply. The subscription must stay live for subsequent speech.

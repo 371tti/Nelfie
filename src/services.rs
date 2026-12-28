@@ -29,12 +29,13 @@ pub struct Services {
 }
 
 pub struct Attachment {
+    pub(crate) expression: Option<crate::app::expressions::Preview>,
     pub caption: Option<String>,
     pub filename: String,
     pub media: String,
     pub bytes: Vec<u8>,
     // Reserve the full maximum until the response body has been sent or dropped.
-    _slots: [OwnedSemaphorePermit; 2],
+    pub(crate) _slots: [OwnedSemaphorePermit; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -283,6 +284,7 @@ impl Services {
             let bytes = body(response, max_file.min(MAX_FILE)).await?;
             ensure!(!bytes.is_empty(), "添付が空です");
             Ok(Data::File(File::Attachment(Attachment {
+                expression: None,
                 caption: None,
                 filename: filename.clone(),
                 media: op.media.clone(),

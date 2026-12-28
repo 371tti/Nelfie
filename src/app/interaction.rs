@@ -214,6 +214,7 @@ impl App {
                     }
                 }
                 let command = Command {
+                    private: true,
                     name: format!(":{}", action.name),
                     description: String::new(),
                     arguments: action.fields.clone(),

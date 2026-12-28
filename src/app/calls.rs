@@ -53,6 +53,8 @@ pub struct Access {
     destination: Destination,
     turn: Option<Arc<Turn>>,
     scope: Option<Scope>,
+    // Only the explicitly selected image is delegated, never the conversation.
+    image: Option<(Scope, String)>,
     progress: AtomicU8,
     context_read: std::sync::atomic::AtomicBool,
     previews: AtomicU8,
@@ -88,6 +90,7 @@ impl Access {
                 turn: call.turn.clone(),
                 scope: (!completing && call.command.uses.iter().any(|s| s == policy::CONTEXT))
                     .then(|| Scope::new(guild, call, actor)),
+                image: None,
                 progress: AtomicU8::new(4),
                 context_read: Default::default(),
                 previews: AtomicU8::new(8),
@@ -115,6 +118,7 @@ impl Access {
             destination: self.destination,
             turn: None,
             scope: if optional { None } else { self.scope.clone() },
+            image: None,
             progress: AtomicU8::new(0),
             context_read: Default::default(),
             previews: AtomicU8::new(8),
@@ -203,6 +207,10 @@ impl Access {
         input: String,
         optional: bool,
     ) -> Result<Data> {
+        ensure!(
+            !self.turn.as_ref().is_some_and(|turn| turn.passive) || operation == policy::CONTEXT,
+            "通常投稿の記録中は発言情報だけ取得できます"
+        );
         // Context is read once and progress has its own per-response limit.
         if !matches!(operation, policy::CONTEXT | policy::PROGRESS) {
             self.charge()?;
@@ -231,12 +239,38 @@ impl Access {
                 )
                 .await;
         }
-        ensure!(input.len() <= 65536, "API の入力は 64 KiB までです");
+        // Large histories can cross a required API boundary and the Responses
+        // transport. Optional tools and completion keep the smaller input budget.
+        let kib = if !self.completing
+            && !optional
+            && (operation == policy::RESPONSES || operation.contains('/'))
+        {
+            1024
+        } else {
+            64
+        };
+        ensure!(input.len() <= kib << 10, "API の入力は {kib} KiB までです");
         let arguments: serde_json::Value = serde_json::from_str(&input)?;
         ensure!(
             arguments.is_object(),
             "API の入力には JSON オブジェクトが必要です"
         );
+        if operation == policy::EXPRESSIONS {
+            ensure!(!self.completing, "補完中に画像は作成できません");
+            let draft: super::expressions::Draft = serde_json::from_value(arguments)
+                .map_err(|_| UserError("画像の変換条件が不正です。".into()))?;
+            let scope = self
+                .image
+                .as_ref()
+                .filter(|(_, id)| *id == draft.image)
+                .map(|(scope, _)| scope)
+                .or_else(|| self.turn.as_ref().and(self.scope.as_ref()))
+                .context(UserError("この画像の利用は許可されていません。".into()))?;
+            return self
+                .app
+                .prepare_expression(scope, &self.revision, draft, self.destination, &self.files)
+                .await;
+        }
         if operation == policy::CHANNEL {
             ensure!(
                 !self.completing && arguments == serde_json::json!({}),
@@ -258,10 +292,28 @@ impl Access {
                 "会話の情報は一度だけ取得できます"
             );
             let context = if let Some(turn) = &self.turn {
+                let previous = if arguments["restore_images"] == true && scope.private.is_none() {
+                    let state = self.app.guild(self.guild)?;
+                    self.current(&state)?
+                        .saved
+                        .records
+                        .images
+                        .get(&scope.channel)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 self.app
                     .0
                     .images
-                    .context(&self.app.0.responses.client, scope, turn)
+                    .context(
+                        |url| super::turn::fetch(&self.app.0.responses.client, url),
+                        scope,
+                        turn,
+                        arguments["reply_images"] == true,
+                        previous,
+                    )
                     .await?
             } else {
                 serde_json::json!({"metadata":"","images":[]})
@@ -307,7 +359,7 @@ impl Access {
                 .await;
         }
         let (api, _) = operation.split_once('.').context("API 操作が不正です")?;
-        let (package, slots, settings, access, mut changed) = {
+        let (package, slots, settings, mut access, mut changed) = {
             let state = self.app.guild(self.guild)?;
             let target = if optional {
                 ensure!(!self.completing, "補完中は任意 API を実行できません");
@@ -348,6 +400,11 @@ impl Access {
             package.validators[&op.name].input.is_valid(&arguments),
             UserError(format!("{} の引数が API の定義と一致しません。", op.name))
         );
+        if op.parameters["properties"]["image"]["format"] == "nelfie-image"
+            && let (Some(scope), Some(id)) = (&self.scope, arguments["image"].as_str())
+        {
+            access.image = Some((scope.clone(), id.to_owned()));
+        }
         let _permits = self.app.admit(self.guild, &slots, &op.uses)?;
         tokio::select! {
             biased;
