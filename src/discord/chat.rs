@@ -303,12 +303,18 @@ pub(super) async fn respond(
         }
         Ok(_) => unreachable!(),
         Err(error) => {
-            eprintln!("Guild {guild} で会話の処理に失敗しました");
-            let text = error
-                .downcast_ref::<UserError>()
-                .map_or("応答を生成できませんでした。", |e| {
-                    e.0.as_str()
-                });
+            // Guest errors may embed arbitrary message text. Only surface
+            // host-authored diagnostics and the runtime's fixed trap code.
+            let text = if let Some(public) = error.downcast_ref::<UserError>() {
+                eprintln!("Guild {guild} で会話の処理に失敗しました（{public}）");
+                public.0.as_str()
+            } else if let Some(trap) = error.downcast_ref::<wasmtime::Trap>() {
+                eprintln!("Guild {guild} の会話プラグインが停止しました（{trap:?}）");
+                "会話プラグインの実行中にエラーが発生しました。"
+            } else {
+                eprintln!("Guild {guild} で会話の処理に失敗しました（内部エラー）");
+                "応答を生成できませんでした。"
+            };
             (None, vec![notice::error(text)])
         }
     };

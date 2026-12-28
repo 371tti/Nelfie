@@ -33,7 +33,7 @@
 | [quiz/questions@1.answer](../plugins/quiz/src/lib.rs) | 番号と回答を渡して採点。ヒント倍率と正答開示設定はコマンドと共通 |
 | [hello/greeting@1.greet](../plugins/hello/src/lib.rs) | 名前とサーバーの挨拶設定を使った一言 |
 | [ping/health@1.check](../plugins/ping/src/lib.rs) | プラグインの疎通確認。Discord の初回応答時間は `/ping` で計測 |
-| [openai-provider/text@3.capabilities](../plugins/openai-provider/src/lib.rs) | 許可されたモデル ID と出力上限。追加の推論や API キーの取得は行わない |
+| [openai-provider/text@3.catalog](../plugins/openai-provider/src/lib.rs) | 許可されたモデル ID と既定のモデル。追加の推論や API キーの取得は行わない |
 | [expressions/image@1.prepare](../plugins/expressions/src/lib.rs) | 絵文字・スタンプ用の PNG を作成し、本人が登録できるプレビューを返す |
 | [time-tool/time@1.current-time](../plugins/time-tool/src/lib.rs) | タイムゾーン名の配列から、地域ごとの現在時刻を JSON で返す |
 | [senryu/history@1.list](kotoba.md#chat-から記録を振り返る) | 今のチャンネルの川柳・短歌と発言者 ID を5件ずつ取得。任意で `author_id` と `page` を指定 |

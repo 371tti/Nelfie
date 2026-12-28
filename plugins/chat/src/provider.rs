@@ -51,7 +51,7 @@ fn describe_files(schema: &mut Value) -> bool {
         return true;
     }
     let mut found = false;
-    if let Some(fields) = schema["properties"].as_object_mut() {
+    if let Some(fields) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         for field in fields.values_mut() {
             found |= describe_files(field);
         }
@@ -384,4 +384,24 @@ fn parse_notes(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mapping_file_labels_keeps_unrelated_parameter_schemas_intact() {
+        let mut schema = json!({
+            "type":"object", "properties":{
+                "ids":{"type":"array","items":{"type":"string"}},
+                "photo":{"type":"string","format":"nelfie-image"}
+            }
+        });
+        let ids = schema["properties"]["ids"].clone();
+        assert!(describe_files(&mut schema));
+        assert_eq!(schema["properties"]["ids"], ids);
+        assert!(schema["properties"]["photo"].get("format").is_none());
+        assert!(schema["properties"]["photo"]["description"].is_string());
+    }
 }

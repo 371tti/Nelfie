@@ -17,6 +17,25 @@ use serde_json::{Value, json};
 use std::{future::pending, sync::Arc};
 use tokio::sync::{Notify, mpsc};
 
+#[test]
+fn normalize_tool_schema_preserves_values_and_fields_named_properties() {
+    let mut schema = json!({
+        "type":"object","properties":{
+            "properties":{"type":"array","items":{"type":"string","properties":null},"properties":null},
+            "data":{"type":"object","default":{"properties":null},"properties":{}}
+        }
+    });
+    super::normalize_parameters(&mut schema);
+    assert_eq!(
+        schema["properties"]["properties"],
+        json!({"type":"array","items":{"type":"string"}})
+    );
+    assert_eq!(
+        schema["properties"]["data"],
+        json!({"type":"object","default":{"properties":null},"properties":{}})
+    );
+}
+
 fn install(app: &App, zip: &[u8], providers: Values) -> Result<()> {
     let pkg = app.inspect(zip)?;
     if pkg.manifest.id == "chat" {
@@ -94,7 +113,7 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
                 assert_eq!(headers["authorization"], "Bearer test-only-secret");
                 assert!(!body.to_string().contains("test-only-secret"));
                 assert_eq!(body["store"], false);
-                assert_eq!(body["max_output_tokens"], 1024);
+                assert!(body.get("max_output_tokens").is_none());
                 let last = body["input"].as_array().unwrap().last().unwrap()["content"]
                     .as_str()
                     .unwrap()
@@ -924,7 +943,7 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
         .unwrap();
     assert!(
         chat.enabled
-            && chat.available_apis == ["openai-provider/text@3.capabilities"]
+            && chat.available_apis == ["openai-provider/text@3.catalog"]
             && !chat.api_grants.contains_key("dice/random@1.roll")
     );
     Ok(())
@@ -1079,7 +1098,7 @@ async fn official_catalog_can_chain_a_render_into_an_expression() -> Result<()> 
                 assert_eq!(result(1)["entrants"],0);
                 assert!(result(1)["winner_ids"].is_null());
                 assert_eq!(result(2)["capacity"],3);
-                assert_eq!(result(3)["max_output_tokens"],1024);
+                assert_eq!(result(3),json!({"models":["gpt-6-luna"], "default_model":"gpt-6-luna"}));
                 assert!(results[4]["output"].as_str().unwrap().contains("Pong!"));
                 assert!(results[5]["output"].as_str().unwrap().contains("そらさん"));
                 assert!(results[6]["output"].as_str().unwrap().contains("日本の首都"));
@@ -1096,7 +1115,7 @@ async fn official_catalog_can_chain_a_render_into_an_expression() -> Result<()> 
                     call("poll_votes_1_results","poll",json!({})),
                     call("giveaway_draw_1_status","giveaway",json!({})),
                     call("attendance_event_1_summary","attendance",json!({})),
-                    call("openai-provider_text_3_capabilities","capabilities",json!({})),
+                    call("openai-provider_text_3_catalog","catalog",json!({})),
                     call("ping_health_1_check","ping",json!({})),
                     call("hello_greeting_1_greet","hello",json!({"name":"そら"})),
                     call("quiz_questions_1_list","quiz",json!({})),

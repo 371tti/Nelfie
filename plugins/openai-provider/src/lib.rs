@@ -78,22 +78,15 @@ mod api {
         Ok(ApiOutput::Json(json!(catalog(ctx)?).to_string()))
     }
 
-    /// このサーバーで利用を許可されたモデルと、1 回の生成の出力トークン上限を確認します。
+    /// このサーバーで利用できるモデルと、モデル指定がない場合の既定値を確認します。
     #[provide(
-        path = "openai-provider/text@3.capabilities",
+        path = "openai-provider/text@3.catalog",
         discoverable,
-        result = r#"{"type":"object","properties":{"models":{"type":"array","items":{"type":"string"}},"max_output_tokens":{"type":"integer"}},"required":["models","max_output_tokens"],"additionalProperties":false}"#
+        result = r#"{"type":"object","properties":{"models":{"type":"array","items":{"type":"string"}},"default_model":{"type":"string"}},"required":["models","default_model"],"additionalProperties":false}"#
     )]
-    fn capabilities(ctx: &Context, _: Value) -> Result<ApiOutput, String> {
-        nelfie_sdk::json_output(
-            &json!({"models": catalog(ctx)?, "max_output_tokens": output_limit(ctx)?}),
-        )
-    }
-
-    fn output_limit(ctx: &Context) -> Result<u32, String> {
-        ctx.setting("max_output_tokens")?
-            .parse()
-            .map_err(|_| "出力上限が不正です".into())
+    fn model_catalog(ctx: &Context, _: Value) -> Result<ApiOutput, String> {
+        let models = catalog(ctx)?;
+        nelfie_sdk::json_output(&json!({"models": models, "default_model": models[0]}))
     }
 
     /// 会話から返信または次の操作を生成します。
@@ -128,7 +121,6 @@ mod api {
         if !catalog(ctx)?.contains(&request.model.as_str()) {
             return Err("許可されていないモデルです。".into());
         }
-        let limit = output_limit(ctx)?;
         let mut input = Vec::new();
         for message in request.input {
             if matches!(message.role, Role::Assistant) && !message.images.is_empty() {
@@ -143,7 +135,6 @@ mod api {
             "model": request.model,
             "instructions": request.instructions,
             "input": input,
-            "max_output_tokens": limit,
             "store": false
         });
         if request.require_tool {

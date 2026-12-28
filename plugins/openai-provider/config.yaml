@@ -8,9 +8,3 @@ api_key: ""
 # @required
 # @pattern ^[a-zA-Z0-9._:-]{1,80}(, *[a-zA-Z0-9._:-]{1,80}){0,15}$
 models: "gpt-6-luna"
-
-# @description 推論とツールの引数を含む、生成 1 回の出力上限。長い文書で上限に達する場合は値を増やしてください。生成量に応じて料金がかかります。
-# @min 64
-# @max 4096
-# @required
-max_output_tokens: 1024

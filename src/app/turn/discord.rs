@@ -226,20 +226,33 @@ impl Images {
                     }) {
                         continue;
                     }
-                    let restored = async {
-                        let file = messages
-                            .attachment(http, scope, source.message, source.attachment)
-                            .await
-                            .ok_or_else(unavailable)?;
-                        download(&fetch, cdn_url(scope.channel, file)?, file).await
-                    }
-                    .await;
-                    match restored {
+                    let Some(file) = messages
+                        .attachment(http, scope, source.message, source.attachment)
+                        .await
+                    else {
+                        // A deleted attachment is a normal omission. Only transport
+                        // failures need a retry when the next mention arrives.
+                        if matches!(messages.0.get(&source.message), Some(None)) {
+                            eprintln!(
+                                "Guild {} の過去の画像を省略しました（Discord 投稿の再取得に失敗）",
+                                scope.guild
+                            );
+                        }
+                        continue;
+                    };
+                    let Ok(url) = cdn_url(scope.channel, file) else {
+                        eprintln!(
+                            "Guild {} の過去の画像を省略しました（添付 URL の検証に失敗）",
+                            scope.guild
+                        );
+                        continue;
+                    };
+                    match download(&fetch, url, file).await {
                         Ok((media, bytes)) => {
                             self.cache(scope, source.reference.clone(), media, bytes)
                         }
                         Err(_) => eprintln!(
-                            "Guild {} で過去の添付画像を取得できませんでした",
+                            "Guild {} の過去の画像を省略しました（CDN 取得または画像検証に失敗）",
                             scope.guild
                         ),
                     }
@@ -343,7 +356,7 @@ mod tests {
         assert!(!saved.contains("https") && !context.to_string().contains("hm="));
         let mut previous: Vec<ImageSource> = serde_json::from_str(&saved)?;
         previous.push(ImageSource {
-            reference: "gone".into(),
+            reference: "nelfie:gone".into(),
             message: 3,
             attachment: 6,
         });
@@ -362,9 +375,14 @@ mod tests {
         assert_eq!(input, json!({"metadata":"","images":[],"passive":false}));
         assert_eq!(count.load(Ordering::Relaxed), 2);
         assert_eq!(turn.image_sources.get().unwrap().len(), 2);
-        let mut request = json!({"input":[{"content":[{"type":"input_image","image_url":context["images"][1]}]}]});
+        let mut request = json!({"input":[{"content":[
+            {"type":"input_image","image_url":context["images"][1]},
+            {"type":"input_image","image_url":"nelfie:gone"}
+        ]},{"role":"user","content":"続けて"}]});
         images.resolve(Some(&renewed), &mut request)?;
         assert!(request.to_string().contains("data:image/png;base64,"));
+        assert_eq!(request["input"][0]["content"][1]["type"], "input_text");
+        assert_eq!(request["input"][1]["content"], "続けて");
         assert!(
             images
                 .source(&scope, context["images"][0].as_str().unwrap())
