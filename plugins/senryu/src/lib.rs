@@ -5,9 +5,9 @@ const GREEN: u32 = 0x439784;
 
 fn poem(lines: &[(&str, &str)]) -> Embed {
     let (title, color) = if lines.len() == 3 {
-        ("川柳発見　・　五 七 五", GREEN)
+        ("Senryu Detected  ·  5-7-5", GREEN)
     } else {
-        ("短歌発見　・　五 七 五 七 七", 0x9869ae)
+        ("Tanka Detected  ·  5-7-5-7-7", 0x9869ae)
     };
     let verse = lines
         .iter()
@@ -18,7 +18,7 @@ fn poem(lines: &[(&str, &str)]) -> Embed {
     let kana = lines.iter().map(|(_, k)| *k).collect::<Vec<_>>().join("　");
     Embed::new(title)
         .description(verse)
-        .field("よみ", kana, false)
+        .field("Reading", kana, false)
         .color(color)
 }
 
@@ -109,10 +109,10 @@ fn feedback(read: &Reading) -> Embed {
             n - goal
         )
     };
-    let mut card = Embed::new(format!("音数を確認　・　{n} 音"))
+    let mut card = Embed::new(format!("Mora Count  ·  {n}"))
         .description(tip)
         .color(0xd19c52)
-        .field("よみ", &read.kana, false);
+        .field("Reading", &read.kana, false);
     if !read.breaks.is_empty() {
         let mut prev = 0;
         let counts = read
@@ -127,7 +127,7 @@ fn feedback(read: &Reading) -> Embed {
             })
             .collect::<Vec<_>>()
             .join(" ・ ");
-        card = card.field("区切りごとの音数", counts, false);
+        card = card.field("Morae per Phrase", counts, false);
     }
     card
 }
@@ -151,7 +151,7 @@ mod commands {
             return card;
         }
         if text.chars().nth(96).is_some() {
-            return Embed::new("句が見つかりませんでした")
+            return Embed::new("No Verse Found")
                 .description("音数を確認するには、調べたい部分を96文字以内で入力してください。");
         }
         Reading::parse(&text).map_or_else(words::unreadable, |read| super::feedback(&read))
@@ -168,7 +168,7 @@ mod commands {
         let Some(text) = &ctx.message else {
             return words::watch(
                 ctx,
-                "川柳",
+                "Senryu",
                 Some(
                     "このチャンネルで見つけた句と発言者の ID を直近100件まで保存します。/senryu list で見返せます。自動返信は15秒に1回までです。",
                 ),
@@ -192,13 +192,13 @@ mod commands {
         ctx: &Context,
         #[arg("ページ番号（1から）", min = 1, max = 20)] page: Option<i64>,
     ) -> Result<Embed, String> {
-        words::list(ctx, page, "句", super::GREEN)
+        words::list(ctx, page, "Verse History", "句", super::GREEN)
     }
 
     /// このチャンネルの川柳・短歌の自動検知を停止します（管理者用）。
     #[command(path = "senryu disable", uses = "discord.messages.watch")]
     fn disable(ctx: &Context) -> Result<Reply, String> {
-        words::watch(ctx, "川柳", None)
+        words::watch(ctx, "Senryu", None)
     }
 
     /// このチャンネルで川柳を検知しているか確認します。
@@ -206,7 +206,7 @@ mod commands {
     fn status(ctx: &Context) -> Result<Embed, String> {
         words::status(
             ctx,
-            "川柳",
+            "Senryu",
             "/senryu check text:寝る前に 動画をひとつ もう朝だ",
         )
     }

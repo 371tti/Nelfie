@@ -18,14 +18,14 @@ mod commands {
     impl Giveaway {
         fn card(&self) -> Embed {
             let mut card = Embed::new(match &self.winners {
-                Some(_) => "抽選結果",
-                None if self.round.open() => "プレゼント抽選・応募受付中",
-                None => "応募を締め切りました",
+                Some(_) => "Giveaway Results",
+                None if self.round.open() => "Giveaway Open",
+                None => "Giveaway Closed",
             })
             .description(&self.prize)
-            .field("当選枠", format!("{} 人", self.count), true)
-            .field("応募者", format!("{} 人", self.entrants.len()), true)
-            .field("応募締切", self.round.timing(), false);
+            .field("Winner Limit", format!("{} 人", self.count), true)
+            .field("Entrants", format!("{} 人", self.entrants.len()), true)
+            .field("Entry Deadline", self.round.timing(), false);
             if let Some(winners) = &self.winners {
                 let names = if winners.is_empty() {
                     "応募はありませんでした。".into()
@@ -36,9 +36,9 @@ mod commands {
                         .collect::<Vec<_>>()
                         .join("　")
                 };
-                card = card.color(0xe2ac43).field("当選者", names, false);
+                card = card.color(0xe2ac43).field("Winners", names, false);
             } else {
-                card = card.field("抽選方法", DRAW_INFO, false);
+                card = card.field("How It Works", DRAW_INFO, false);
             }
             card
         }
@@ -61,10 +61,7 @@ mod commands {
     }
 
     fn missing() -> Reply {
-        info(
-            "このチャンネルに抽選はありません",
-            "新しい抽選を開始するとここで確認できます。",
-        )
+        info("No Giveaway", "新しい抽選を開始するとここで確認できます。")
     }
 
     /// プレゼント抽選を開始します。既定ではチャンネルの管理権限が必要です。
@@ -81,18 +78,18 @@ mod commands {
     ) -> Reply {
         if restricted(ctx)? {
             return info(
-                "抽選を開始できません",
+                "Permission Required",
                 "このサーバーではチャンネルの管理権限が必要です。",
             );
         }
         if prize.trim().is_empty() {
-            return info("景品が未入力です", "景品や応募条件を記入してください。");
+            return info("Prize Required", "景品や応募条件を記入してください。");
         }
         if let Some(prev) = read::<Giveaway>(ctx)?
             && prev.winners.is_none()
         {
             return info(
-                "前の抽選が残っています",
+                "Unfinished Giveaway",
                 if prev.round.open() {
                     "このチャンネルではすでに応募を受け付けています。"
                 } else {
@@ -107,11 +104,11 @@ mod commands {
             entrants: vec![],
             winners: None,
         };
-        let card = Embed::new("プレゼント抽選")
+        let card = Embed::new("Giveaway")
             .description(&event.prize)
-            .field("当選枠", format!("{} 人", event.count), true)
-            .field("応募締切", event.round.timing(), true)
-            .field("抽選方法", DRAW_INFO, false)
+            .field("Winner Limit", format!("{} 人", event.count), true)
+            .field("Entry Deadline", event.round.timing(), true)
+            .field("How It Works", DRAW_INFO, false)
             .button(event.round.button("応募する", actions::entry, 0))
             .button(event.round.button("応募を取り消す", actions::entry, 1))
             .button(event.round.button("応募状況", actions::entry, 2));
@@ -137,7 +134,7 @@ mod commands {
                 return event
                     .card()
                     .field(
-                        "あなたの応募",
+                        "Your Entry",
                         if previous.is_some() {
                             "応募済み"
                         } else {
@@ -147,23 +144,23 @@ mod commands {
                     )
                     .into_response();
             }
-            (0, Some(_)) => return info("応募済みです", "応募は 1 人 1 口です。"),
+            (0, Some(_)) => return info("Already Entered", "応募は 1 人 1 口です。"),
             (0, None) if event.entrants.len() >= LIMIT => return full(),
             (0, None) => {
                 event.entrants.push(user);
-                "応募を受け付けました"
+                "Entry Confirmed"
             }
-            (1, None) => return info("まだ応募していません", "「応募する」から参加できます。"),
+            (1, None) => return info("No Entry", "「応募する」から参加できます。"),
             (1, Some(position)) => {
                 event.entrants.swap_remove(position);
-                "応募を取り消しました"
+                "Entry Withdrawn"
             }
             _ => return expired(),
         };
         save(
             &event,
             Embed::new(title).description(&event.prize).field(
-                "応募締切",
+                "Entry Deadline",
                 event.round.timing(),
                 false,
             ),
@@ -190,7 +187,7 @@ mod commands {
         }
         if event.round.open() {
             return info(
-                "まだ応募を受け付けています",
+                "Giveaway Still Open",
                 format!("{} に締め切ってから抽選できます。", event.round.timing()),
             );
         }
@@ -213,11 +210,11 @@ mod commands {
         }
         if !event.round.open() {
             return info(
-                "締切後は中止できません",
+                "Giveaway Closed",
                 "draw コマンドで当選者を確認してください。",
             );
         }
-        Embed::new("抽選を中止しました")
+        Embed::new("Giveaway Canceled")
             .description(event.prize)
             .save_channel(String::new())
     }

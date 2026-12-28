@@ -49,14 +49,14 @@ pub(super) fn reply(app: &App, guild: u64, origin: &str, command: &CommandData) 
     match command.name.as_str() {
         WEB => {
             let url = format!("{origin}/guilds/{guild}");
-            notice::reply(notice::card("サーバー管理",format!("[Web UI を開く]({url})\nDiscord でログインすると、プラグインの導入・設定・更新ができます。"))
-                .url(url).footer(EmbedFooterBuilder::new("Nelfie  ·  あなたにだけ表示中")))
+            notice::reply(notice::card("Server Dashboard",format!("[Web UI を開く]({url})\nDiscord でログインすると、プラグインの導入・設定・更新ができます。"))
+                .url(url).footer(EmbedFooterBuilder::new("Nelfie  ·  Only visible to you")))
         }
         PLUGINS => {
             const SIZE: usize = 20;
             if plugins.is_empty() {
                 return notice::info(
-                    "プラグイン一覧",
+                    "Installed Plugins",
                     "導入済みのプラグインはありません。\n`/web` から管理画面を開けます。",
                 );
             }
@@ -74,17 +74,17 @@ pub(super) fn reply(app: &App, guild: u64, origin: &str, command: &CommandData) 
             }
             let active = plugins.iter().filter(|(_, on)| *on).count();
             let mut card = notice::card(
-                "プラグイン一覧",
+                "Installed Plugins",
                 format!(
                     "導入済み **{}** 件　・　有効 **{active}** 件",
                     plugins.len()
                 ),
             )
             .footer(EmbedFooterBuilder::new(format!(
-                "Nelfie  ·  {page} / {pages} ページ"
+                "Nelfie  ·  Page {page} / {pages}"
             )));
             let selected = plugins.iter().skip((page - 1) * SIZE).take(SIZE);
-            for (state, label) in [(true, "有効"), (false, "無効")] {
+            for (state, label) in [(true, "Enabled"), (false, "Disabled")] {
                 let list = selected
                     .clone()
                     .filter(|(_, on)| *on == state)

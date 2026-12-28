@@ -195,7 +195,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "attendance"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "nelfie-community",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "chat"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "nelfie-sdk",
  "serde",
@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "giveaway"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nelfie-community",
  "nelfie-sdk",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "kaibun"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "nelfie-kotoba",
  "nelfie-sdk",
@@ -3193,7 +3193,7 @@ dependencies = [
 
 [[package]]
 name = "poll"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nelfie-community",
  "nelfie-sdk",
@@ -3420,7 +3420,7 @@ dependencies = [
 
 [[package]]
 name = "quiz"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nelfie-sdk",
 ]
@@ -4061,7 +4061,7 @@ dependencies = [
 
 [[package]]
 name = "senryu"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "nelfie-kotoba",
  "nelfie-sdk",
@@ -5501,7 +5501,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voice-channel"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "nelfie-sdk",
  "regex-lite",

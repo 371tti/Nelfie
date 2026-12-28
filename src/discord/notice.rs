@@ -29,31 +29,31 @@ pub(crate) fn info(title: &str, text: &str) -> Reply {
 }
 
 pub(super) fn error(text: impl Into<String>) -> Embed {
-    card("処理できませんでした", text).color(ERROR).build()
+    card("Request Failed", text).color(ERROR).build()
 }
 
 pub(super) fn progress(text: String) -> Embed {
-    card("処理中", text).color(WAITING).build()
+    card("In Progress", text).color(WAITING).build()
 }
 
 pub(crate) fn voice(vc: u64, channel: u64, announcements: bool, connected: bool) -> Reply {
     let mut status = if connected {
         card(
-            "VC に接続済みです",
+            "Already Connected",
             "読み上げ先を変更するには、一度退出してください。",
         )
     } else {
         card(
-            "VC に接続しました",
+            "Joined Voice Channel",
             "投稿者ごとの話者設定と読み辞書を使って読み上げます。",
         )
         .color(SUCCESS)
     };
     for (name, value) in [
-        ("ボイスチャンネル", format!("<#{vc}>")),
-        ("読み上げ対象", format!("<#{channel}>")),
+        ("Voice Channel", format!("<#{vc}>")),
+        ("Text Channel", format!("<#{channel}>")),
         (
-            "入退室・通知",
+            "Announcements",
             if announcements { "オン" } else { "オフ" }.into(),
         ),
     ] {
@@ -95,9 +95,9 @@ mod tests {
         let reply = Reply::Text("個人設定の内容".into());
         assert_eq!(heading(&reply, &display), None);
         display
-            .set(Presentation::Notice("話者を変更しました".into()))
+            .set(Presentation::Notice("Voice Updated".into()))
             .unwrap();
-        assert_eq!(heading(&reply, &display), Some("話者を変更しました"));
+        assert_eq!(heading(&reply, &display), Some("Voice Updated"));
         assert_eq!(
             heading(&super::super::failure("失敗".into()), &display),
             None

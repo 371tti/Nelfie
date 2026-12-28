@@ -22,9 +22,9 @@ mod commands {
             }
             let best = counts.iter().max().copied().unwrap_or(0);
             let mut card = Embed::new(if self.round.open() {
-                "投票の途中経過"
+                "Live Poll Results"
             } else {
-                "投票結果"
+                "Poll Results"
             })
             .description(&self.question);
             for (option, count) in self.options.iter().zip(counts) {
@@ -46,8 +46,8 @@ mod commands {
                     false,
                 );
             }
-            card.field("投票者", format!("{total} 人"), true).field(
-                "締切",
+            card.field("Voters", format!("{total} 人"), true).field(
+                "Deadline",
                 self.round.timing(),
                 true,
             )
@@ -69,13 +69,13 @@ mod commands {
     ) -> Reply {
         if restricted(ctx)? {
             return info(
-                "投票を作成できません",
+                "Permission Required",
                 "このサーバーではチャンネルの管理権限が必要です。",
             );
         }
         if read::<Poll>(ctx)?.is_some_and(|poll| poll.round.open()) {
             return info(
-                "このチャンネルには投票があります",
+                "Poll Already Open",
                 "結果を確認するか、今の投票を締め切ってから作成してください。",
             );
         }
@@ -91,7 +91,7 @@ mod commands {
                 .any(|(i, v)| v.is_empty() || v.chars().count() > 36 || options[..i].contains(v))
         {
             return info(
-                "質問と選択肢を確認してください",
+                "Invalid Poll",
                 "選択肢は 1 件 36 文字まで、重複しない 2〜5 件を指定します。例　和食 | 洋食 | 中華",
             );
         }
@@ -101,11 +101,11 @@ mod commands {
             options,
             votes: BTreeMap::new(),
         };
-        let mut card = Embed::new("投票を開始しました")
+        let mut card = Embed::new("Poll Open")
             .description(&poll.question)
-            .field("締切", poll.round.timing(), false)
+            .field("Deadline", poll.round.timing(), false)
             .field(
-                "投票方法",
+                "How to Vote",
                 "別の選択肢を押すと変更、同じものをもう一度押すと取り消せます。結果は `results` で確認できます。投票者名は表示されません。",
                 false,
             );
@@ -127,22 +127,22 @@ mod commands {
         let title = match poll.votes.get(&id) {
             Some(&old) if old == i => {
                 poll.votes.remove(&id);
-                "投票を取り消しました"
+                "Vote Withdrawn"
             }
             Some(_) => {
                 poll.votes.insert(id, i);
-                "投票先を変更しました"
+                "Vote Changed"
             }
             None if poll.votes.len() >= LIMIT => return full(),
             None => {
                 poll.votes.insert(id, i);
-                "投票しました"
+                "Vote Recorded"
             }
         };
         save(
             &poll,
             Embed::new(title).description(&poll.question).field(
-                "現在の選択",
+                "Your Vote",
                 poll.votes
                     .get(&id)
                     .map_or("未投票", |&n| poll.options[n].as_str()),
@@ -155,7 +155,7 @@ mod commands {
     #[command(path = "poll results", uses = "storage.channel")]
     fn results(ctx: &Context) -> Result<Embed, String> {
         Ok(read::<Poll>(ctx)?.map_or_else(
-            || Embed::new("このチャンネルに投票はありません"),
+            || Embed::new("No Poll").description("このチャンネルに投票はありません。"),
             |p| p.results(),
         ))
     }
@@ -164,7 +164,7 @@ mod commands {
     #[command(path = "poll close", uses = "storage.channel", uses = "discord.actor")]
     fn close(ctx: &Context) -> Reply {
         let Some(mut poll) = read::<Poll>(ctx)? else {
-            return info("投票がありません", "投票を作成してから実行してください。");
+            return info("No Poll", "投票を作成してから実行してください。");
         };
         if !poll.round.manages(ctx)? {
             return denied();

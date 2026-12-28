@@ -202,7 +202,7 @@ async fn voice_requires_exact_review_and_guild_grants() -> Result<()> {
         let selection = Selection {
             publisher: publisher.into(),
             id: "voicevox".into(),
-            version: "0.1.0".parse()?,
+            version: app.inspect(&bytes)?.manifest.version,
             digest: digest(&bytes),
         };
         let delivery = Delivery::Registry {
@@ -233,7 +233,7 @@ async fn voice_requires_exact_review_and_guild_grants() -> Result<()> {
         let selection = Selection {
             publisher: publisher.into(),
             id: "voice-channel".into(),
-            version: "0.3.0".parse()?,
+            version: app.inspect(&channel)?.manifest.version,
             digest: digest(&channel),
         };
         let delivery = Delivery::Registry {
@@ -612,7 +612,7 @@ async fn quiz_controls_require_consent_and_bind_the_answer_to_the_original_reque
             .is_err()
     );
     assert!(
-        matches!(app.interact(7,Discord(42),next,None).await?,Reply::Buttons{content,..} if content.contains("再起動後　第2問"))
+        matches!(app.interact(7,Discord(42),next,None).await?,Reply::Buttons{content,..} if content.contains("再起動後  ·  Question 2"))
     );
     assert!(matches!(
         app.interact(7, Discord(42), answer, None).await?,

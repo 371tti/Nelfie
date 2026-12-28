@@ -167,13 +167,13 @@ impl App {
                 session.leave()?;
             }
             return Ok(notice::info(
-                "VC から退出しました",
+                "Left Voice Channel",
                 "読み上げを終了しました。",
             ));
         }
         let VoiceAction::Listen { announcements } = action else {
             return Ok(notice::info(
-                "VC 未接続",
+                "Not Connected",
                 "現在、ボイスチャンネルに参加していません。",
             ));
         };

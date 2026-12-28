@@ -102,7 +102,7 @@ async fn poll_votes_survive_restart_and_do_not_cross_channels_or_rounds() -> Res
         run(&app, 3, 11, "poll close", &[])
             .await?
             .text
-            .contains("操作できません")
+            .contains("Permission Required")
     );
     assert!(
         run(&app, 3, 12, "poll results", &[])
@@ -127,7 +127,7 @@ async fn poll_votes_survive_restart_and_do_not_cross_channels_or_rounds() -> Res
     assert!(
         click(&app, 21, &start.buttons[2])
             .await?
-            .contains("受付は終了")
+            .contains("Registration Closed")
     );
     assert!(
         run(&app, 3, 11, "poll results", &[])
@@ -153,29 +153,29 @@ async fn giveaway_rejects_early_draw_and_duplicate_entries() -> Result<()> {
     assert_eq!(card.buttons.len(), 3, "{}", card.text);
     let join = &card.buttons[0];
     click(&app, 3, join).await?;
-    assert!(click(&app, 3, join).await?.contains("応募済み"));
+    assert!(click(&app, 3, join).await?.contains("Already Entered"));
     click(&app, 4, join).await?;
     click(&app, 4, &card.buttons[1]).await?;
     assert!(
         run(&app, 4, 11, "giveaway draw", &[])
             .await?
             .text
-            .contains("まだ応募")
+            .contains("Giveaway Still Open")
     );
     assert!(
         run(&app, 4, 11, "giveaway cancel", &[])
             .await?
             .text
-            .contains("操作できません")
+            .contains("Permission Required")
     );
     assert!(
         run(&app, 4, 11, "giveaway status", &[])
             .await?
             .text
-            .contains("応募者　1 人")
+            .contains("Entrants　1 人")
     );
     run(&app, 1, 11, "giveaway cancel", &[]).await?;
-    assert!(click(&app, 4, join).await?.contains("受付は終了"));
+    assert!(click(&app, 4, join).await?.contains("Registration Closed"));
     Ok(())
 }
 
@@ -222,7 +222,7 @@ async fn attendance_keeps_queue_order_on_repeats_and_promotes_on_change() -> Res
     assert!(
         click(&app, 22, &event.buttons[3])
             .await?
-            .contains("受付は終了")
+            .contains("Registration Closed")
     );
     Ok(())
 }

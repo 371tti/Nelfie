@@ -315,7 +315,13 @@ pub fn history_page(ctx: &Context, query: HistoryQuery) -> Result<HistoryPage, S
     })
 }
 
-pub fn list(ctx: &Context, page: Option<i64>, item: &str, color: u32) -> Result<Embed, String> {
+pub fn list(
+    ctx: &Context,
+    page: Option<i64>,
+    title: &str,
+    item: &str,
+    color: u32,
+) -> Result<Embed, String> {
     let HistoryPage {
         page,
         pages,
@@ -328,14 +334,13 @@ pub fn list(ctx: &Context, page: Option<i64>, item: &str, color: u32) -> Result<
             author_id: None,
         },
     )?;
-    let title = format!("このチャンネルの{item}集");
     if total == 0 {
         return Ok(Embed::new(title).description(format!(
             "まだ{item}がありません。自動検知で見つけた{item}がここに並びます。"
         )));
     }
     if page > pages {
-        return Ok(Embed::new("ページ番号を確認してください")
+        return Ok(Embed::new("Invalid Page")
             .description(format!("1〜{pages} の範囲で指定してください。")));
     }
     let collection = entries
@@ -343,28 +348,28 @@ pub fn list(ctx: &Context, page: Option<i64>, item: &str, color: u32) -> Result<
         .map(|entry| format!("<@{}>\n「{}」", entry.author_id, entry.text))
         .collect::<Vec<_>>()
         .join("\n\n");
-    Ok(Embed::new(format!("{title}　・　{page} / {pages}"))
+    Ok(Embed::new(format!("{title}  ·  {page} / {pages}"))
         .color(color)
         .description(collection))
 }
 
 pub fn unreadable() -> Embed {
-    Embed::new("読みを確かめられませんでした").color(0xc88942)
+    Embed::new("Unknown Reading").color(0xc88942)
         .description("漢字・ひらがな・カタカナで入力してください。数字や名前、辞書にない言葉は、ひらがなにすると判定できます。")
 }
 
 pub fn watch(ctx: &Context, name: &str, start: Option<&str>) -> Result<Reply, String> {
     if !ctx.can_manage {
-        return Embed::new("チャンネルの管理権限が必要です")
-            .description("手動の判定はどなたでも使えます。")
+        return Embed::new("Permission Required")
+            .description("自動検知の切り替えにはチャンネルの管理権限が必要です。手動の判定はどなたでも使えます。")
             .into_response();
     }
     ctx.watch_messages(Some(start.is_some()))?;
     if let Some(message) = start {
-        ctx.notice(&format!("{name}の検知を開始しました"))?;
+        ctx.notice(&format!("{name} Detection Enabled"))?;
         Ok(Reply::Text(message.into()))
     } else {
-        ctx.notice(&format!("{name}の検知を停止しました"))?;
+        ctx.notice(&format!("{name} Detection Disabled"))?;
         Ok(Reply::Text(
             "このチャンネルでの自動検知を停止しました。手動の判定は引き続き使えます。".into(),
         ))
@@ -373,14 +378,14 @@ pub fn watch(ctx: &Context, name: &str, start: Option<&str>) -> Result<Reply, St
 
 pub fn status(ctx: &Context, name: &str, example: &str) -> Result<Embed, String> {
     let enabled = ctx.watch_messages(None)?;
-    Ok(Embed::new(format!("{name}の自動検知"))
+    Ok(Embed::new(format!("{name} Detection"))
         .description(if enabled {
             "このチャンネルで検知中です。"
         } else {
             "このチャンネルでは停止中です。"
         })
         .color(if enabled { 0x359476 } else { 0x80848e })
-        .field("試してみる", example, false))
+        .field("Try It", example, false))
 }
 
 #[cfg(test)]

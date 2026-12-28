@@ -28,6 +28,27 @@ fn message_link(guild: u64, message: &Message) -> String {
     )
 }
 
+// A reply can reference an old Discord message or a file with only a caption.
+// Keep quoted examples and other Markdown subtext in the answer itself.
+fn answer_text(content: &str) -> &str {
+    let (body, last) = content.rsplit_once('\n').unwrap_or(("", content));
+    let timing = last
+        .strip_prefix("-# model: ")
+        .and_then(|s| s.rsplit_once(" time: "))
+        .or_else(|| {
+            last.strip_prefix("-# モデル ")
+                .and_then(|s| s.rsplit_once("  ·  応答 "))
+        });
+    if timing
+        .and_then(|(_, time)| time.strip_suffix(" ms"))
+        .is_some_and(|ms| ms.parse::<u64>().is_ok())
+    {
+        body
+    } else {
+        content
+    }
+}
+
 pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
     if msg.author.bot || msg.webhook_id.is_some() {
         return None;
@@ -68,9 +89,7 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message) -> Option<Turn> {
         "reply_to":parent.map(|p| json!({
             "message":message_link(guild,p), "message_id":p.id.to_string(),
             "author":author(&p.author,p.member.as_ref().and_then(|m| m.nick.as_deref())),
-            "excerpt":if p.author.id.get()==bot {
-                p.content.rsplit_once("\n-# モデル ").map_or(&p.content[..],|(text,_)|text)
-            } else { &p.content }.chars().take(600).collect::<String>()
+            "excerpt":if reply { answer_text(&p.content) } else { &p.content }.chars().take(600).collect::<String>()
         })),
     });
     Some(Turn {
@@ -291,11 +310,16 @@ mod tests {
 
     #[test]
     fn subtext_on_long_replies_and_files_stays_within_the_discord_limit() {
-        let note = "モデル test  ·  応答 780 ms".to_owned();
+        let note = "model: test time: 780 ms".to_owned();
         let text = caption(Some("🐈".repeat(1000)), Some(&note)).unwrap();
         assert!(text.encode_utf16().count() <= 2000);
         assert!(text.ends_with(&format!("…\n-# {note}")));
-        assert_eq!(caption(None, Some(&note)), Some(format!("-# {note}")));
+        let file = caption(None, Some(&note)).unwrap();
+        assert_eq!(file, format!("-# {note}"));
+        assert_eq!(answer_text(&file), "");
+        assert_eq!(answer_text("図\n-# モデル test  ·  応答 20 ms"), "図");
+        let example = "例\n-# model: test time: 780 ms\n補足";
+        assert_eq!(answer_text(example), example);
     }
 
     #[test]
@@ -306,7 +330,7 @@ mod tests {
         parent.id = Id::new(99);
         parent.author.id = Id::new(42);
         parent.author.bot = true;
-        parent.content = "前の回答\n-# モデル test  ·  応答 320 ms".into();
+        parent.content = "前の回答\n-# model: test time: 320 ms".into();
         msg.kind = MessageType::Reply;
         msg.referenced_message = Some(Box::new(parent));
         let turn = incoming(1, 42, &msg).unwrap();
@@ -330,6 +354,7 @@ mod tests {
         assert_eq!(turn.text, "<@5> について");
         assert!(!turn.requires_context);
         assert!(turn.metadata.contains("yuki"));
+        assert!(turn.metadata.contains("model: test time: 320 ms"));
         msg.author.bot = true;
         assert!(incoming(1, 42, &msg).is_none());
         msg.author.bot = false;

@@ -115,7 +115,12 @@ pub fn list(ctx: &Context, shared: bool, page: usize) -> Result<String, String> 
     if page > pages {
         return Ok(format!("ページは 1〜{pages} で指定してください。"));
     }
-    let mut result = format!("{scope}辞書　{page}/{pages} ページ（{} 件）", entries.len());
+    let title = if shared {
+        "Channel Dictionary"
+    } else {
+        "Personal Dictionary"
+    };
+    let mut result = format!("{title}  ·  Page {page} / {pages}（{} 件）", entries.len());
     for (k, v) in entries.into_iter().skip((page - 1) * PAGE).take(PAGE) {
         result.push_str(&format!("\n{k} → {v}"));
     }
@@ -164,9 +169,9 @@ pub fn edit(
         )));
     };
     let title = if reading.is_some() {
-        "読み辞書に登録しました"
+        "Dictionary Entry Saved"
     } else {
-        "読み辞書から削除しました"
+        "Dictionary Entry Removed"
     };
     if shared {
         let value = if channel.is_empty() {

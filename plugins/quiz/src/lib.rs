@@ -28,12 +28,12 @@ mod commands {
         #[arg("ヒントを表示する")] hint: Option<bool>,
     ) -> Result<Message, String> {
         let mut content = format!(
-            "{}　第{number}問\n{}",
+            "{}  ·  Question {number}\n{}",
             ctx.setting("title")?,
             question(ctx, number, "prompt")?
         );
         if hint.unwrap_or(false) {
-            content.push_str(&format!("\nヒント　{}", question(ctx, number, "hint")?));
+            content.push_str(&format!("\nHint　{}", question(ctx, number, "hint")?));
         }
         Ok(Message::new(content)
             .button(
@@ -49,7 +49,7 @@ mod commands {
         show(ctx, number, None)
     }
 
-    #[form(title = "クイズに回答")]
+    #[form(title = "Quiz Answer")]
     fn submit(ctx: &Context, #[arg("回答")] text: String) -> Result<String, String> {
         let state = ctx.state();
         let (number, hint) = state.split_once(':').ok_or("問題が不正です")?;

@@ -103,10 +103,7 @@ mod commands {
             }),
         )?;
         let elapsed = nelfie_sdk::monotonic_time().saturating_sub(started);
-        ctx.subtext(&format!(
-            "モデル {model}  ·  応答 {} ms",
-            elapsed.as_millis()
-        ))?;
+        ctx.subtext(&format!("model: {model} time: {} ms", elapsed.as_millis()))?;
         history.append(question, text, discord.images, generated);
         history.store((!private).then_some(channel), reply)
     }
@@ -167,7 +164,12 @@ mod commands {
                     Some(data) if data.is_empty() => "オン（まだ記録はありません）".into(),
                     Some(_) => format!("オン\n{}", profile.describe(shared)),
                 };
-                return Ok(Reply::Text(format!("{scope}の自動記憶　{detail}")));
+                let title = if shared {
+                    "Memory for Mentions"
+                } else {
+                    "Memory for /chat ask"
+                };
+                return Ok(Reply::Text(format!("{title}　{detail}")));
             }
         };
         Ok(Reply::Preference((
@@ -198,7 +200,7 @@ mod commands {
                     &current
                 };
                 Ok(Reply::Text(format!(
-                    "自分の回答の好み　{value}\nこのサーバー内の /chat ask にだけ適用します。"
+                    "Response Preferences　{value}\nこのサーバー内の /chat ask にだけ適用します。"
                 )))
             }
             (None, true) => {
@@ -293,8 +295,13 @@ mod commands {
                 } else {
                     &history.summary
                 };
+                let title = if shared {
+                    "Shared Context"
+                } else {
+                    "Personal Context"
+                };
                 return Ok(Reply::Text(fit(&format!(
-                    "{scope}\n履歴　{} 往復（上限 {} 往復）\n固定メモ　{note}\n要約　{summary}",
+                    "{title}\nHistory　{} 往復（上限 {} 往復）\nPinned Note　{note}\nSummary　{summary}",
                     history.turns.len(),
                     history.limit
                 ))));
@@ -411,7 +418,7 @@ mod commands {
         if !ctx.can_manage {
             return Ok(Reply::Text(DENIED.into()));
         }
-        ctx.notice("チャットの応答を有効にしました")?;
+        ctx.notice("Chat Enabled")?;
         Ok(Reply::Mentions((
             true,
             "メンションと Bot 宛ての返信に応答します。本文、名前・ID、返信元、添付・生成画像、共有の履歴・要約・固定メモ、本人が有効にした公開用の記憶が推論先に送られます。".into(),
@@ -424,7 +431,7 @@ mod commands {
         if !ctx.can_manage {
             return Ok(Reply::Text(DENIED.into()));
         }
-        ctx.notice("チャットの応答を停止しました")?;
+        ctx.notice("Chat Disabled")?;
         Ok(Reply::Mentions((
             false,
             "このチャンネルのメンション・返信には応答しません。".into(),
@@ -439,7 +446,7 @@ mod commands {
         }
         let mut channel: Channel = load(&ctx.channel)?;
         channel.history = History::default();
-        ctx.notice("共有の会話履歴を消去しました")?;
+        ctx.notice("Shared History Cleared")?;
         channel.reply("共有の会話履歴、要約、固定メモを消去しました。")
     }
 
@@ -453,7 +460,7 @@ mod commands {
     fn status(ctx: &Context) -> Result<nelfie_sdk::Embed, String> {
         let mut channel: Channel = load(&ctx.channel)?;
         let history = History::open(ctx, &mut channel, false)?;
-        let mut card = nelfie_sdk::Embed::new("チャンネルの AI チャット");
+        let mut card = nelfie_sdk::Embed::new("Chat Status");
         card = if ctx.mentions_enabled {
             card.description("メンションと Bot 宛ての返信に応答します。")
                 .color(0x23a55a)
@@ -462,10 +469,14 @@ mod commands {
                 .color(0x80848e)
         };
         Ok(card
-            .field("モデル", channel.selected(ctx)?, true)
-            .field("共有履歴", format!("{} 往復", history.turns.len()), true)
+            .field("Model", channel.selected(ctx)?, true)
             .field(
-                "固定メモ",
+                "Shared History",
+                format!("{} 往復", history.turns.len()),
+                true,
+            )
+            .field(
+                "Pinned Note",
                 if history.note.is_empty() {
                     "未設定"
                 } else {
@@ -474,7 +485,7 @@ mod commands {
                 true,
             )
             .field(
-                "プロンプト",
+                "System Prompt",
                 if channel.prompt.is_some() {
                     "チャンネル専用"
                 } else {

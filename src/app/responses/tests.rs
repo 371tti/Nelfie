@@ -164,7 +164,7 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
         .await?;
     assert!(matches!(answer,Reply::Text(t) if t=="応答 個人"));
     assert!(
-        matches!(display.get(),Some(crate::runtime::Presentation::Subtext(text)) if text.starts_with("モデル second  ·  応答 "))
+        matches!(display.get(),Some(crate::runtime::Presentation::Subtext(text)) if text.starts_with("model: second time: "))
     );
     let req = requests.try_recv()?;
     assert_eq!(req["instructions"], "custom");
@@ -227,7 +227,7 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
         embed
             .fields
             .iter()
-            .any(|f| f.name == "共有履歴" && f.value == "0 往復")
+            .any(|f| f.name == "Shared History" && f.value == "0 往復")
     );
     // A second request in this channel must wait for the preceding exchange.
     // A private conversation in the same channel must still make progress.
@@ -864,7 +864,7 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
     let Some(crate::runtime::Presentation::Subtext(footer)) = display.get() else {
         panic!()
     };
-    assert!(footer.starts_with("モデル gpt-6-luna  ·  応答 ") && footer.ends_with(" ms"));
+    assert!(footer.starts_with("model: gpt-6-luna time: ") && footer.ends_with(" ms"));
     assert!(files[0].bytes.starts_with(b"\x89PNG"));
     assert!(!String::from_utf8(app.0.storage.read(42)?.unwrap())?.contains("iVBOR"));
     let (provider, input) = calls.try_recv()?;

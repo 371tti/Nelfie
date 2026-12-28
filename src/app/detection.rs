@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(
             detect(&app, &long).await?,
             [
-                "川柳発見　・　五 七 五\n**寝る前に**\n　**動画をひとつ**\n　　**もう朝だ**\nよみ　ねるまえに　どうがをひとつ　もうあさだ"
+                "Senryu Detected  ·  5-7-5\n**寝る前に**\n　**動画をひとつ**\n　　**もう朝だ**\nReading　ねるまえに　どうがをひとつ　もうあさだ"
             ]
         );
         // Simultaneous posts during a quiet period must both be recorded.
@@ -238,7 +238,7 @@ mod tests {
         };
         assert_eq!(
             crate::embed_text(&embed),
-            "このチャンネルの回文集　・　1 / 1\n<@9>\n「トマト」\n\n<@9>\n「竹やぶ焼けた」\n\n<@9>\n「しんぶんし」"
+            "Palindrome History  ·  1 / 1\n<@9>\n「トマト」\n\n<@9>\n「竹やぶ焼けた」\n\n<@9>\n「しんぶんし」"
         );
         let Reply::Embed { embed, .. } =
             run_in(&app, 5, "kaibun list", false, Values::new()).await?
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(
             detect(&app, tanka).await?,
             [
-                "短歌発見　・　五 七 五 七 七\n**会議中**\n　**猫が画面に**\n　　**入ってく**\n　　　**みんなの顔が**\n　　　　**笑顔に変わる**\nよみ　かいぎちゅう　ねこががめんに　はいってく　みんなのかおが　えがおにかわる"
+                "Tanka Detected  ·  5-7-5-7-7\n**会議中**\n　**猫が画面に**\n　　**入ってく**\n　　　**みんなの顔が**\n　　　　**笑顔に変わる**\nReading　かいぎちゅう　ねこががめんに　はいってく　みんなのかおが　えがおにかわる"
             ]
         );
         Ok(())

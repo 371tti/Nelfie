@@ -287,7 +287,7 @@ fn interaction_response(reply: Reply) -> InteractionResponse {
         reply => {
             data.flags = Some(MessageFlags::EPHEMERAL);
             data.allowed_mentions = Some(AllowedMentions::default());
-            let (embed, components) = command_message(reply, "操作結果");
+            let (embed, components) = command_message(reply, "Action Result");
             data.embeds = Some(vec![embed]);
             if !components.is_empty() {
                 data.components = Some(components);
@@ -818,7 +818,9 @@ mod tests {
         assert_eq!(embed.description.as_deref(), Some("<@42>"));
         assert_ne!(
             embed.color,
-            command_message(failure("失敗".into()), "操作結果").0.color
+            command_message(failure("失敗".into()), "Action Result")
+                .0
+                .color
         );
     }
 
@@ -826,7 +828,7 @@ mod tests {
     fn modal_is_an_initial_response_and_only_accepts_labeled_text_once() -> Result<()> {
         let modal = interaction_response(Reply::Form {
             custom_id: "nf:quiz:submit".into(),
-            title: "クイズに回答".into(),
+            title: "Quiz Answer".into(),
             fields: vec![crate::Argument {
                 name: "answer".into(),
                 description: "回答".into(),

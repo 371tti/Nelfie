@@ -17,10 +17,10 @@ fn mirror(surface: &str, kana: &str, minimum: usize) -> Option<Embed> {
         " ｜ ".to_owned()
     };
     Some(
-        Embed::new(format!("回文発見　・　{n} 文字"))
+        Embed::new(format!("Palindrome Detected  ·  {n} Characters"))
             .color(COLOR)
             .description(format!("**{surface}**"))
-            .field("折り返すと", format!("{left}{center}{right}"), false),
+            .field("Mirror", format!("{left}{center}{right}"), false),
     )
 }
 
@@ -72,11 +72,11 @@ mod commands {
                 i + 1
             )
         };
-        Embed::new("回文を確認")
+        Embed::new("Palindrome Check")
             .color(0xd19c52)
             .description(tip)
-            .field("上から", kana, false)
-            .field("下から", kana.chars().rev().collect::<String>(), false)
+            .field("Forward", kana, false)
+            .field("Backward", kana.chars().rev().collect::<String>(), false)
     }
 
     /// このチャンネルで会話に隠れた回文を見つけます（管理者用）。
@@ -94,7 +94,7 @@ mod commands {
         let Some(text) = &ctx.message else {
             return words::watch(
                 ctx,
-                "回文",
+                "Palindrome",
                 Some(&format!(
                     "読みが{limit}文字以上の回文と発言者の ID を、このチャンネルで直近100件まで保存します。/kaibun list で見返せます。自動返信は15秒に1回までです。"
                 )),
@@ -118,25 +118,27 @@ mod commands {
         ctx: &Context,
         #[arg("ページ番号（1から）", min = 1, max = 20)] page: Option<i64>,
     ) -> Result<Embed, String> {
-        words::list(ctx, page, "回文", super::COLOR)
+        words::list(ctx, page, "Palindrome History", "回文", super::COLOR)
     }
 
     /// このチャンネルの回文の自動検知を停止します（管理者用）。
     #[command(path = "kaibun disable", uses = "discord.messages.watch")]
     fn disable(ctx: &Context) -> Result<Reply, String> {
-        words::watch(ctx, "回文", None)
+        words::watch(ctx, "Palindrome", None)
     }
 
     /// このチャンネルで回文を検知しているか確認します。
     #[command(path = "kaibun status", uses = "discord.messages.watch")]
     fn status(ctx: &Context) -> Result<Embed, String> {
         let limit = ctx.setting("min_letters")?;
-        Ok(words::status(ctx, "回文", "/kaibun check text:しんぶんし")?
-            .field(
-                "自動検知の条件",
-                format!("読みが **{limit} 文字以上**（しんぶんしは5文字）"),
-                false,
-            )
-            .field("記録を見る", "/kaibun list", false))
+        Ok(
+            words::status(ctx, "Palindrome", "/kaibun check text:しんぶんし")?
+                .field(
+                    "Detection Rule",
+                    format!("読みが **{limit} 文字以上**（しんぶんしは5文字）"),
+                    false,
+                )
+                .field("History", "/kaibun list", false),
+        )
     }
 }

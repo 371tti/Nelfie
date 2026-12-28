@@ -1,6 +1,6 @@
 [package]
 name = "chat"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 description = "画像を含む個人チャット、メンション・返信への応答、ツールによる成果物の作成と確認を提供します。"
 

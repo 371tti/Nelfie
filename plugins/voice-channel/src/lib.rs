@@ -73,7 +73,7 @@ mod commands {
         if list.is_empty() {
             return Ok("該当する話者がいません。".into());
         }
-        ctx.notice("話者一覧を表示しました")?;
+        ctx.notice("Available Voices")?;
         Ok(summary(list))
     }
 
@@ -113,7 +113,7 @@ mod commands {
         #[arg("チャンネル辞書を表示")] shared: Option<bool>,
         #[arg("表示するページ", min = 1, max = 32)] page: Option<i64>,
     ) -> Result<String, String> {
-        ctx.notice("読み辞書を表示しました")?;
+        ctx.notice("Pronunciation Dictionary")?;
         dictionary::list(ctx, shared.unwrap_or(false), page.unwrap_or(1) as usize)
     }
 
@@ -188,7 +188,7 @@ mod commands {
             .insert(ctx.provider_id("voicevox/speech@1")?, voice);
         prefs.save(
             ctx,
-            "話者設定を更新しました",
+            "Voice Updated",
             format!("{} / {}　{}", speaker, style, voice.description()),
         )
     }
@@ -209,18 +209,18 @@ mod commands {
                 .map(|style| format!("{} / {}", person.name, style.name))
         });
         let title = if personal {
-            "自分の読み上げ設定"
+            "Your Voice Settings"
         } else {
-            "サーバーの既定設定"
+            "Default Voice Settings"
         };
         ctx.notice(title)?;
         Ok(nelfie_sdk::Embed::new(title)
             .description(speaker.unwrap_or_else(|| "この話者は現在利用できません。".into()))
-            .field("話者 ID", voice.speaker.to_string(), true)
-            .field("話速", format!("{:.2} 倍", voice.speed), true)
-            .field("音高", format!("{:+.2}", voice.pitch), true)
+            .field("Speaker ID", voice.speaker.to_string(), true)
+            .field("Speed", format!("{:.2} 倍", voice.speed), true)
+            .field("Pitch", format!("{:+.2}", voice.pitch), true)
             .field(
-                "入退室・システム通知",
+                "Announcements",
                 if ctx.setting("system_read")? == "true" {
                     "オン"
                 } else {
@@ -241,7 +241,7 @@ mod commands {
         prefs.voices.remove(&ctx.provider_id("voicevox/speech@1")?);
         prefs.save(
             ctx,
-            "読み上げ設定を既定値に戻しました",
+            "Voice Settings Reset",
             "個人辞書は保持しています。".into(),
         )
     }
@@ -306,7 +306,7 @@ impl Preferences {
 impl Voice {
     fn description(&self) -> String {
         format!(
-            "話者 ID {}　話速 {}　音高 {}",
+            "Speaker ID: {}  ·  Speed: {}  ·  Pitch: {}",
             self.speaker, self.speed, self.pitch
         )
     }
@@ -352,7 +352,7 @@ struct Style {
 }
 
 fn summary(list: Vec<Speaker>) -> String {
-    let mut text = String::from("話者一覧（スタイル ID）");
+    let mut text = String::from("Speakers (Style ID)");
     let mut remaining = 2000 - text.encode_utf16().count();
     const MORE: &str = "\n… 以下省略";
     for speaker in list {
