@@ -7,7 +7,7 @@ mod commands {
     use serde::{Deserialize, Serialize};
     use serde_json::json;
 
-    const RENDER: &str = "quote/card@3.render";
+    const RENDER: &str = "quote/card@4.render";
 
     #[derive(Serialize, Deserialize)]
     #[serde(default)]
@@ -168,7 +168,7 @@ mod commands {
     /// Discord の発言や会話を一枚の引用画像にします。漫画の依頼ではこの操作を使わず、Typst Skill の quote を参照して独自に組版してください。会話を切り取る場合は履歴と返信元から発言者・文脈を確認し、依頼の対象になる実在のメッセージ ID を1〜6件選んで一度に渡してください。
     /// 本文は同じチャンネルから取得し時系列でそのまま組みます。ID を推測せず、不明ならリンクを尋ねてください。発言本文は合計800文字・24行以内。生成後5分間は全員がメニューから見た目を変更できます。
     #[provide(
-        path = "quote/card@3.render",
+        path = "quote/card@4.render",
         discoverable,
         output = "file",
         uses = "discord.message",
@@ -179,7 +179,7 @@ mod commands {
        "layout":{"type":"string","enum":["通常","会話","文字のみ"],"description":"通常は顔写真付きの引用、会話は話者ごとに左右に配置、文字のみは本文と署名"},
        "background":{"type":"string","enum":["黒","白"],"description":"背景色。省略時は黒"},
        "font":{"type":"string","enum":["おまかせ", "GenEi Antique v6", "Noto Sans CJK JP", "Noto Serif CJK JP", "UDEV Gothic", "Shippori Antique", "Dela Gothic One", "Reggae One", "Klee One", "Yomogi", "Hachi Maru Pop", "Yuji Boku", "Yuji Syuku", "Zen Maru Gothic", "Zen Kurenaido", "Zen Old Mincho", "DotGothic16", "Mochiy Pop One", "RocknRoll One", "Kaisei Decol", "Kaisei Tokumin", "Train One", "Potta One", "Rampart One", "New Tegomin"]},
-       "color":{"type":"string","enum":["標準","ミント","ローズ","ゴールド","虹色"],"description":"本文の文字色"}
+       "color":{"type":"string","enum":["標準","赤","橙","黄","黄緑","緑","青緑","水色","青","紫","ピンク","茶","灰","虹"],"description":"本文の文字色"}
       }}"#
     )]
     fn render(ctx: &Context, input: Card) -> Result<ApiOutput, String> {

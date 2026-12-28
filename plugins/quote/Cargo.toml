@@ -1,6 +1,6 @@
 [package]
 name = "quote"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "発言や複数人の会話を一枚の画像に。生成から5分間は全員が背景・文字色・フォント・表示形式を選べます。Typst が必要です。"
 

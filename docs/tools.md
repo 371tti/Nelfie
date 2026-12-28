@@ -21,7 +21,7 @@
 
 | 提供元と操作 | 受け渡すもの |
 |---|---|
-| [quote/card@3.render](../plugins/quote/src/lib.rs) | 同じチャンネルの投稿1〜6件から編集可能な引用画像を作成する |
+| [quote/card@4.render](../plugins/quote/src/lib.rs) | 同じチャンネルの投稿1〜6件から編集可能な引用画像を作成する |
 | [typst-skill/guide@1.read](../plugins/typst-skill/src/lib.rs) | 目的に合わせた組版手順・実行例・確認点を読む |
 | [quote/discord@1.message](../plugins/quote/src/lib.rs) | このチャンネルの投稿の本文と発言者を読む |
 | [quote/discord@1.profile](../plugins/quote/src/lib.rs) | Guild メンバーの表示名とユーザー名を取得する |
@@ -98,11 +98,11 @@ Chat は継続データの内容を解釈せず、次の入力に `"continuation
 
 ## Quote とファイルの連携
 
-1. Typst 0.2.0 を有効にし、Quote 0.3.0 の必須 API `typst/document@2` の提供元に選びます。
-2. Chat の任意 API で `quote/card@3.render` を許可します。会話への返信で「このやりとりの最後の3件を引用して」と依頼すると、Chat が元の投稿 ID を選び、Quote が同じチャンネルから取得して時系列で組みます。旧バージョンの許可は引き継ぎません。
+1. Typst 0.2.0 を有効にし、Quote 0.4.0 の必須 API `typst/document@2` の提供元に選びます。
+2. Chat の任意 API で `quote/card@4.render` を許可します。会話への返信で「このやりとりの最後の3件を引用して」と依頼すると、Chat が元の投稿 ID を選び、Quote が同じチャンネルから取得して時系列で組みます。旧バージョンの許可は引き継ぎません。
 3. 手動の場合は投稿の **アプリ → Quote** または `/quote message_id:` を使います。会話なら `/quote-chat messages:` に ID かリンクを空白またはカンマで区切って2〜6件指定します。本文は合計800文字・24行以内です。
-4. 生成から5分間は、同じチャンネルの全員が背景・文字色・フォント・表示形式のメニューで編集できます。虹色は文字色から、通常・会話・文字のみは表示形式から選びます。再描画のたびに元の投稿を読み直します。文字のみの場合、アイコンは取得しません。
-5. 作り方も参照させる場合は Typst Skill 0.1.1 を有効にして `typst-skill/guide@1.read` を許可します。自由な組版は `typst/document@2.render`、投稿本文・メンバー名・アイコンの取得は `quote/discord@1` の各操作を個別に許可します。
+4. 生成から5分間は、同じチャンネルの全員が背景・文字色・フォント・表示形式のメニューで編集できます。文字色は「標準」「赤」「橙」「黄」「黄緑」「緑」「青緑」「水色」「青」「紫」「ピンク」「茶」「灰」「虹」です。同じ色でも背景に合わせて明るさが変わります。表示形式は「通常」「会話」「文字のみ」から選びます。再描画のたびに元の投稿を読み直します。文字のみの場合、アイコンは取得しません。
+5. 作り方も参照させる場合は Typst Skill 0.1.2 を有効にして `typst-skill/guide@1.read` を許可します。自由な組版は `typst/document@2.render`、投稿本文・メンバー名・アイコンの取得は `quote/discord@1` の各操作を個別に許可します。
 
 漫画を依頼すると、Chat が Typst Skill の `quote` を参照し、発言に合わせてコマ割りや吹き出しを設計します。`typst/document@2.render` で直接描画するため、Quote の編集メニューは付きません。
 

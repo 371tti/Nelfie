@@ -1540,8 +1540,8 @@ mod quote {
               let output=match last["call_id"].as_str(){
                   None=>tool("typst-skill_guide_1_read",json!({"topic":"quote"}),"guide"),
                   Some("guide")=>{
-                      assert!(last["output"].as_str().unwrap().contains("quote/card@3.render"));
-                      tool("quote_card_3_render",json!({"message_ids":["79","77","78"],"layout":"会話"}),"draw")
+                      assert!(last["output"].as_str().unwrap().contains("quote/card@4.render"));
+                      tool("quote_card_4_render",json!({"message_ids":["79","77","78"],"layout":"会話","color":"青"}),"draw")
                   }
                   Some("draw")=>{
                       assert_eq!(last["output"][1]["type"],"input_image","{last}");
@@ -1703,7 +1703,7 @@ mod quote {
         grants.retain(|op, _| {
             matches!(
                 op.as_str(),
-                "quote/card@3.render" | "typst-skill/guide@1.read"
+                "quote/card@4.render" | "typst-skill/guide@1.read"
             )
         });
         app.change(42, &app.view(42)?.revision, "chat", Change::Apis(grants))?;
@@ -1740,10 +1740,11 @@ mod quote {
             [0, 1, 0]
         );
         assert_eq!(data["style"]["layout"], "会話");
+        assert_eq!(data["style"]["color"], "青");
         assert_eq!(images[0].caption.as_deref(), Some("会話を引用しました"));
         let mut image = images.into_iter().next().unwrap();
         for (user, index, value) in [
-            (3, 1, "虹色"),
+            (3, 1, "虹"),
             (4, 3, "通常"),
             (2, 0, "白"),
             (3, 2, "Klee One"),
@@ -1764,7 +1765,7 @@ mod quote {
                 .await?;
             let doc = nelfie_document::Document::decode(&receive.try_recv()?).unwrap();
             let data = read(&doc);
-            assert_eq!(data["style"]["color"], "虹色");
+            assert_eq!(data["style"]["color"], "虹");
             if value == "文字のみ" {
                 assert_eq!(data["style"]["layout"], value);
                 assert_eq!(doc.files.len(), 1);
