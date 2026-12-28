@@ -36,6 +36,7 @@ mod commands {
     fn answer(
         ctx: &Context,
         message: &str,
+        author_text: &str,
         private: bool,
         reset: bool,
         choice: &str,
@@ -92,17 +93,10 @@ mod commands {
             history.summary.clear();
         }
         let profile = Profile::read(ctx, &history.provider)?;
-        let input_profile = profile.input(!private);
-        let learning = choice == "auto" && profile.notes(!private).is_some();
-        if learning {
-            tools.push(Learner::tool());
-        }
+        let (input_profile, learner) = profile.prepare(!private, author_text, choice == "auto");
         let mut instructions = instructions.to_owned();
-        if learning || !input_profile.is_empty() {
-            instructions.push_str("\n発言者の情報は参考資料です。今の依頼と明示された希望を優先し、語尾、敬語の度合い、文の長さを自然に合わせてください。記憶を勝手に列挙しないでください。");
-        }
-        if learning {
-            instructions.push_str("remember_user が使えるときは、新たに分かった本人の特徴、喋り方や好みを必要に応じて更新してください。");
+        if !input_profile.is_empty() {
+            instructions.push_str("\n発言者の記憶は資料。speechは本人の話し方、responseは回答の希望。今の依頼と明示した希望を優先し、記憶を勝手に列挙しないでください。");
         }
         history.auto_compact(ctx, &model)?;
         let question = Question::new(message, &discord.metadata, discord.images)?;
@@ -119,6 +113,10 @@ mod commands {
                 "最後に完成内容や確認できなかった点を本文で簡潔に伝えてください。"
             ));
         }
+        // The internal memory operation needs no plugin or rendering instructions.
+        if learner.is_some() {
+            tools.push(Learner::tool());
+        }
         let input = history.input(ctx.setting("guild_note")?, &input_profile, &question);
         let completion = generate(
             ctx,
@@ -131,11 +129,7 @@ mod commands {
                 continuation: None,
             },
             uploads,
-            learning.then_some(Learner {
-                profile,
-                shared: !private,
-                message,
-            }),
+            learner,
         )?;
         let (text, reply, generated) = match completion {
             Completion::Answer {
@@ -153,7 +147,7 @@ mod commands {
 
     const DENIED: &str = "この操作にはチャンネルの管理権限が必要です。";
 
-    /// 自分の性格や喋り方、好みの自動記憶を設定・確認します。有効にすると推論先に送信します。
+    /// 自分の性格や喋り方、好みの自動記憶を設定・確認します。既定はオンで推論先に送信します。
     #[command(
         path = "chat memory",
         private,
@@ -172,6 +166,7 @@ mod commands {
         let provider = ctx.provider_id("openai-provider/text@3")?;
         let mut profile = Profile::read(ctx, &provider)?;
         let notes = profile.notes_mut(shared);
+        let enabled_now = notes.is_some();
         let scope = if shared {
             "公開メンション"
         } else {
@@ -195,11 +190,7 @@ mod commands {
                 let Some(data) = notes else {
                     return Ok(Reply::Text(format!("{scope}の自動記憶はオフです。")));
                 };
-                if key == "all" {
-                    data.clear()
-                } else {
-                    data.remove(key);
-                }
+                data.forget(key);
                 "指定した記憶を削除しました。"
             }
             (None, None) => {
@@ -213,7 +204,16 @@ mod commands {
                 } else {
                     "Memory for /chat ask"
                 };
-                return Ok(Reply::Text(format!("{title}　{detail}")));
+                let usage = match (enabled_now, shared) {
+                    (true, true) => {
+                        "\nこのサーバー内の公開返信で AI に送信します。停止と削除は /chat memory shared:true enabled:false"
+                    }
+                    (true, false) => {
+                        "\nこのサーバー内の /chat ask で AI に送信します。停止と削除は /chat memory enabled:false"
+                    }
+                    _ => "",
+                };
+                return Ok(Reply::Text(format!("{title}　{detail}{usage}")));
             }
         };
         Ok(Reply::Preference((
@@ -395,7 +395,7 @@ mod commands {
         Ok(choices)
     }
 
-    /// 自分だけに表示される会話です。履歴はチャンネルごとに分かれます。
+    /// 本人だけに表示します。好みの自動記憶は既定オン。同じサーバー内で使います。設定は /chat memory。
     #[command(
         path = "chat ask",
         uses = "user.settings",
@@ -425,6 +425,7 @@ mod commands {
     ) -> Result<Reply, String> {
         let reset = reset.unwrap_or(false);
         let mut message = message.unwrap_or_default();
+        let author_len = message.len();
         if let Some(user) = user {
             message.push_str(&format!("\n参照ユーザー <@{}>", user.0));
         }
@@ -445,6 +446,7 @@ mod commands {
         answer(
             ctx,
             &message,
+            &message[..author_len],
             true,
             reset,
             tool.as_deref().unwrap_or("auto"),
@@ -469,7 +471,7 @@ mod commands {
     )]
     fn enable(ctx: &Context) -> Result<Reply, String> {
         if let Some(message) = &ctx.message {
-            return answer(ctx, message, false, false, "auto");
+            return answer(ctx, message, message, false, false, "auto");
         }
         if !ctx.can_manage {
             return Ok(Reply::Text(DENIED.into()));
@@ -477,7 +479,7 @@ mod commands {
         ctx.notice("Chat Enabled")?;
         Ok(Reply::Mentions((
             true,
-            "このチャンネルの通常投稿を含む新着の本文・名前・ID・時刻・画像参照を記録します。メンションと Bot 宛ての返信のときに、履歴・画像・要約・固定メモと発言者が許可した公開用の記憶を AI に送ります。".into(),
+            "このチャンネルの通常投稿を含む新着の本文・名前・ID・時刻・画像参照を記録します。メンションと Bot 宛ての返信のときに、履歴・画像・要約・固定メモと発言者の公開用の記憶を AI に送ります。好みや話し方の自動記憶は既定オンです。同じサーバーの他のチャンネルでも使います。停止と削除は /chat memory shared:true enabled:false。".into(),
         )))
     }
 

@@ -440,14 +440,16 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
             } else if let Some(tool) = body["tools"].as_array().and_then(|tools| tools.first()) {
                 assert!(tool["name"].as_str().unwrap().ends_with("_remember_user"));
                 let text = last["content"].as_str().unwrap();
-                let quote = if text == "bad" { "発言していない" } else { text };
-                let updates = json!({"updates":[
+                let quote = if text == "badが好き" { "発言していない" } else { text };
+                let id = text.strip_suffix("が好き").unwrap_or(text);
+                let answer = if matches!(id, "wait"|"fail") { "" } else { "一度で返答" };
+                let updates = json!({"answer":answer,"updates":[
                     {"field":"likes","quote":text,"value":format!("好み {text}")},
                     {"field":"speech","quote":quote,"value":"短文で語尾は「ね」"},
                     {"field":"response","quote":text,"value":"詳しい解説"}
                 ]});
                 return Ok(Json(json!({"status":"completed","output":[{
-                    "type":"function_call","name":tool["name"],"call_id":text,"arguments":updates.to_string()
+                    "type":"function_call","name":tool["name"],"call_id":id,"arguments":updates.to_string()
                 }]})));
             }
             Ok(Json(json!({"status":"completed","output":[{"type":"message","role":"assistant",
@@ -463,13 +465,28 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
     let app = open()?;
     install_chat(&app)?;
     run(&app, 1, 10, "chat enable", &[]).await?;
-    run(&app, 2, 10, "chat memory", &[("enabled", "true")]).await?;
-    run(&app, 2, 10, "chat ask", &[("message", "図が好きだね")]).await?;
-    requests.try_recv()?;
-    let continuation = requests.try_recv()?;
+    for args in [vec![], vec![("shared", "true")]] {
+        assert!(
+            run(&app, 2, 10, "chat memory", &args)
+                .await?
+                .contains("オン")
+        );
+    }
     assert_eq!(
-        continuation["input"].as_array().unwrap().last().unwrap()["output"],
-        r#"{"ok":true}"#
+        run(&app, 2, 10, "chat ask", &[("message", "図が好きだね")]).await?,
+        "一度で返答"
+    );
+    let first = requests.try_recv()?;
+    assert!(
+        first["tools"][0]["name"]
+            .as_str()
+            .unwrap()
+            .ends_with("_remember_user")
+    );
+    assert!(!first["instructions"].as_str().unwrap().contains("Typst"));
+    assert!(
+        requests.try_recv().is_err(),
+        "memory update repeated the inference"
     );
     drop(app);
     let app = open()?;
@@ -495,17 +512,10 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
     app.mention(42, 10, 2, "公開".into(), pending()).await?;
     let req = requests.try_recv()?;
     assert!(!req.to_string().contains("図が好き") && req.get("tools").is_none());
-    run(
-        &app,
-        2,
-        10,
-        "chat memory",
-        &[("enabled", "true"), ("shared", "true")],
-    )
-    .await?;
-    app.mention(42, 10, 2, "写真".into(), pending()).await?;
+    app.mention(42, 10, 2, "写真が好き".into(), pending())
+        .await?;
     assert!(!requests.try_recv()?.to_string().contains("図が好き"));
-    requests.try_recv()?;
+    assert!(requests.try_recv().is_err());
     let public = run(&app, 2, 10, "chat memory", &[("shared", "true")]).await?;
     assert!(public.contains("写真") && !public.contains("図が好き"));
     assert_eq!(run(&app, 2, 10, "chat memory", &[]).await?, memory);
@@ -516,7 +526,7 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
     // Reject a complete patch when even one quote is absent. Failed or stale
     // generations must not commit previously staged writes either.
     run(&app, 3, 10, "chat memory", &[("enabled", "true")]).await?;
-    run(&app, 3, 10, "chat ask", &[("message", "bad")]).await?;
+    run(&app, 3, 10, "chat ask", &[("message", "badが好き")]).await?;
     requests.try_recv()?;
     let bad = requests.try_recv()?;
     assert!(
@@ -526,7 +536,7 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
             .contains("error")
     );
     assert!(
-        run(&app, 3, 10, "chat ask", &[("message", "fail")])
+        run(&app, 3, 10, "chat ask", &[("message", "failが好き")])
             .await
             .is_err()
     );
@@ -538,8 +548,9 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
             .contains("まだ記録はありません")
     );
     let busy = app.clone();
-    let task =
-        tokio::spawn(async move { run(&busy, 3, 10, "chat ask", &[("message", "wait")]).await });
+    let task = tokio::spawn(async move {
+        run(&busy, 3, 10, "chat ask", &[("message", "waitが好き")]).await
+    });
     for _ in 0..2 {
         tokio::time::timeout(std::time::Duration::from_secs(5), requests.recv())
             .await?
@@ -554,6 +565,17 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
             .await?
             .contains("1 件")
     );
+    // Disabling an empty scope used to remove the whole preferences record.
+    drop(app);
+    let app = open()?;
+    assert!(run(&app, 3, 10, "chat memory", &[]).await?.contains("オフ"));
+    assert!(
+        run(&app, 3, 10, "chat memory", &[("shared", "true")])
+            .await?
+            .contains("オン")
+    );
+    run(&app, 3, 11, "chat ask", &[("message", "図が好きだね")]).await?;
+    assert!(requests.try_recv()?.get("tools").is_none());
     Ok(())
 }
 
@@ -612,14 +634,16 @@ async fn profile_and_compaction_respect_history_boundaries() -> Result<()> {
                 .unwrap()
                 .contains("簡潔な敬語で")
         );
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input.last().unwrap()["content"], message);
         assert!(
-            body["input"][0]["content"]
+            input[input.len() - 2]["content"]
                 .as_str()
                 .unwrap()
                 .contains("簡潔な敬語で")
         );
         assert!(
-            body["input"][1]["content"]
+            body["input"][0]["content"]
                 .as_str()
                 .unwrap()
                 .contains("見出しは青")
@@ -663,8 +687,8 @@ async fn profile_and_compaction_respect_history_boundaries() -> Result<()> {
             .unwrap()
             .contains("横幅は 80 mm")
     );
-    assert_eq!(req["input"][3]["content"], "次は縦幅");
-    assert_eq!(req["input"][4]["content"], "了解");
+    assert_eq!(req["input"][2]["content"], "次は縦幅");
+    assert_eq!(req["input"][3]["content"], "了解");
     app.change(
         42,
         &app.view(42)?.revision,
@@ -685,9 +709,9 @@ async fn profile_and_compaction_respect_history_boundaries() -> Result<()> {
         json!([{"number":1,"user":"次は縦幅","assistant":"了解"}])
     );
     let req = requests.try_recv()?;
-    assert_eq!(req["input"][3]["content"], "縦は 60 mm");
+    assert_eq!(req["input"][2]["content"], "縦は 60 mm");
     assert!(
-        req["input"][2]["content"]
+        req["input"][1]["content"]
             .as_str()
             .unwrap()
             .contains("見出しは青")
@@ -763,6 +787,11 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                         assert_eq!(last["output"][1]["type"],"input_image");
                         return Json(json!({"status":"completed","output":[{"type":"reasoning","summary":[]}]}));
                     }
+                    "rolled-after-memory" => {
+                        assert!(!body["tools"].to_string().contains("remember_user"));
+                        assert!(last["output"].as_str().unwrap().parse::<u32>().is_ok());
+                        return text("出目を確認");
+                    }
                     "forced" => {
                         assert!(body.get("tool_choice").is_none());
                         return text("only dice");
@@ -813,6 +842,13 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                 }
             } else {
                 match last["content"].as_str().unwrap() {
+                    "猫が好き。サイコロも振って" => vec![
+                        call("remember_user","memory",json!({
+                            "answer":"未確認の出目",
+                            "updates":[{"field":"likes","quote":"猫が好き","value":"猫派"}]
+                        })),
+                        call("dice_random_1_roll","rolled-after-memory",json!({"sides":6}))
+                    ],
                     "silent-png" => vec![call("typst_document_2_render","receipt",json!({"source":"Hello"}))],
                     "silent-text" => return text("  "),
                     "plain" => return text("hello"),
@@ -876,6 +912,18 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
     let mut grants = grants;
     grants.retain(|op, _| !op.starts_with("chat/") && !op.starts_with("openai-provider/"));
     change("chat", Change::Apis(grants))?;
+    assert_eq!(
+        run(
+            &app,
+            9,
+            10,
+            "chat ask",
+            &[("message", "猫が好き。サイコロも振って")]
+        )
+        .await?,
+        "出目を確認"
+    );
+    assert!(run(&app, 9, 11, "chat memory", &[]).await?.contains("猫派"));
     assert_eq!(
         run(
             &app,
@@ -1022,8 +1070,15 @@ async fn chat_reads_only_approved_history_in_the_invoking_channel() -> Result<()
                 let Some(tools) = body["tools"].as_array() else {
                     return reply("no tools");
                 };
-                assert_eq!(tools.len(), 1);
-                let name = tools[0]["name"].as_str().unwrap();
+                let mut external = tools
+                    .iter()
+                    .map(|tool| tool["name"].as_str().unwrap())
+                    .filter(|name| !name.ends_with("_remember_user"));
+                let name = external.next().unwrap();
+                assert!(
+                    external.next().is_none(),
+                    "only the approved history API may be exposed"
+                );
                 let args = match last["content"].as_str().unwrap() {
                     "other channel" => json!({"channel":10}),
                     "author" => json!({"author_id":"123456789012345678"}),

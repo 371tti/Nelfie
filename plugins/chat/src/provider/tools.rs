@@ -5,6 +5,11 @@ use nelfie_sdk::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
+pub(super) enum Round {
+    Answered(String),
+    Continue(Vec<ToolResult>),
+}
+
 #[derive(Serialize)]
 pub(super) struct ToolResult {
     id: String,
@@ -54,7 +59,7 @@ impl<'a> Session<'a> {
         ctx: &Context,
         tools: &[Api],
         calls: Vec<Call>,
-    ) -> Result<Vec<ToolResult>, String> {
+    ) -> Result<Round, String> {
         // Authorize the complete batch before invoking any of its tools.
         let mut rendering = false;
         for call in &calls {
@@ -77,15 +82,39 @@ impl<'a> Session<'a> {
             .iter()
             .map(|call| self.inputs.resolve(&call.name, &call.arguments))
             .collect::<Vec<_>>();
-        let results = calls
-            .into_iter()
-            .zip(args)
-            .map(|(call, args)| self.execute(ctx, call, args))
-            .collect::<Result<Vec<_>, _>>()?;
+        let standalone = calls.len() == 1;
+        let mut results = Vec::with_capacity(calls.len());
+        for (call, resolved) in calls.into_iter().zip(args) {
+            if call.name != REMEMBER {
+                results.push(self.execute(ctx, call, resolved)?);
+                continue;
+            }
+            let update = self
+                .learner
+                .take()
+                .ok_or_else(|| "記憶の更新は一度だけです".to_owned())
+                .and_then(|learner| learner.apply(call.arguments));
+            let output = match update {
+                Ok((preference, answer)) => {
+                    self.preference = Some(preference);
+                    // A parallel tool may change the answer. Wait for its result.
+                    if standalone && !answer.trim().is_empty() {
+                        return Ok(Round::Answered(answer));
+                    }
+                    json!({"ok":true})
+                }
+                Err(reason) => json!({"error":reason}),
+            };
+            results.push(ToolResult {
+                id: call.id,
+                output: output.to_string(),
+                image: None,
+            });
+        }
         if rendering && !self.draft.images.is_empty() {
             self.progress(ctx, "生成した画像を確認しています…")?;
         }
-        Ok(results)
+        Ok(Round::Continue(results))
     }
 
     fn execute(
@@ -99,10 +128,8 @@ impl<'a> Session<'a> {
             name,
             arguments,
         } = call;
-        let output = if name == REMEMBER {
-            self.remember(arguments).to_string()
-        } else {
-            // Keep the model's labels in history. Only the invocation receives file handles.
+        // Keep the model's labels in history. Only the invocation receives file handles.
+        let output =
             match resolved.and_then(|args| ctx.call(&name, args.as_ref().unwrap_or(&arguments))) {
                 Ok(ApiOutput::Attachment(file)) => {
                     self.draft
@@ -117,26 +144,12 @@ impl<'a> Session<'a> {
                     json!({"error":"結果が大きすぎます。範囲を絞ってください。"}).to_string()
                 }
                 Err(error) => json!({"error":error}).to_string(),
-            }
-        };
+            };
         Ok(ToolResult {
             id,
             output,
             image: None,
         })
-    }
-
-    fn remember(&mut self, arguments: Value) -> Value {
-        let Some(learner) = self.learner.take() else {
-            return json!({"error":"記憶の更新は一度だけです"});
-        };
-        match learner.apply(arguments) {
-            Ok(preference) => {
-                self.preference = Some(preference);
-                json!({"ok":true})
-            }
-            Err(reason) => json!({"error":reason}),
-        }
     }
 
     fn attach(&mut self, ctx: &Context, id: String, file: File) -> Result<ToolResult, String> {

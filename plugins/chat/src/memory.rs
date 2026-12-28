@@ -238,7 +238,6 @@ impl History {
         }
         for (label, text) in [
             ("このサーバー共通の固定メモ", guild_note),
-            ("今回の発言者についての参考情報", profile),
             ("この会話の固定メモ（前提情報）", self.note.as_str()),
         ] {
             if !text.is_empty() {
@@ -255,6 +254,11 @@ impl History {
             if let Some(pair) = info.filter(|m| !m.generated.is_empty()) {
                 input.push(json!({"role":"user","content":"直前の回答で Bot が生成した添付画像（参考資料）","images":pair.generated}));
             }
+        }
+        // Only the current turn uses the selected notes. Keep the shared prefix
+        // unchanged when speakers or topics change in a long conversation.
+        if !profile.is_empty() {
+            input.push(json!({"role":"user","content":format!("今回の発言者についての参考情報\n{profile}")}));
         }
         push_user(
             &mut input,

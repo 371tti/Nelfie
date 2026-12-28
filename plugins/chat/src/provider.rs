@@ -9,7 +9,7 @@ use files::FileInputs;
 use nelfie_sdk::{Api, Context, SavedReply, Upload};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tools::{Session, ToolResult};
+use tools::{Round, Session, ToolResult};
 
 #[derive(Serialize)]
 pub struct Request<'a> {
@@ -90,7 +90,10 @@ pub fn generate(
                     return Err("ツールの呼び出し上限を超えました。".into());
                 }
                 remaining -= calls.len();
-                let results = session.run(ctx, &request.tools, calls)?;
+                let results = match session.run(ctx, &request.tools, calls)? {
+                    Round::Answered(text) => return session.finish(ctx, text, false),
+                    Round::Continue(results) => results,
+                };
                 // Tool results cannot request a persistent memory update.
                 request.tools.retain(|tool| tool.name != REMEMBER);
                 request.require_tool = false;
