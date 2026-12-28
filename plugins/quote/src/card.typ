@@ -36,7 +36,12 @@
   if s.color == "虹" { box(body) } else { body }
 }
 #let signature(p) = text(size: 6.5pt, font: ("Noto Sans CJK JP", "Noto Color Emoji"), weight: "bold", p.display)
-#let portrait(p, side) = image(p.portrait, width: side, height: side, fit: "cover")
+#let portrait(p, side) = if data.strip_columns > 0 {
+  box(width: side, height: side, clip: true,
+    place(top + left, dx: -side * p.speaker, image("portraits.svg", width: data.strip_columns * side, height: side)))
+} else {
+  image(p.portrait, width: side, height: side, fit: "cover")
+}
 #let single(p) = {
   place(top + left, dx: -30pt, portrait(p, 210pt))
   place(top + left, dx: 84pt, rect(width: 96pt, height: 210pt, stroke: none,

@@ -321,8 +321,9 @@ ctx.call("typst/document@2.render", &serde_json::json!({
 [Quote の実装](../plugins/quote/src/lib.rs)では、同じプラグインの PNG を返す API に対して次の操作を登録します。
 
 ```rust
-ctx.redraw_select_for_everyone("背景", "quote/card@4.render", "background", &card)?;
-ctx.redraw_select_for_everyone("フォント", "quote/card@4.render", "font", &card)?;
+ctx.redraw_select_for_everyone("背景", "quote/card@5.render", "background", &card)?;
+ctx.redraw_select_for_everyone("フォント", "quote/card@5.render", "font", &card)?;
+ctx.redraw_select_for_everyone("アイコン", "quote/card@5.render", "icon", &card)?;
 ```
 
 ボタンには変更後の入力、選択メニューには現在の入力と変更するフィールド名を指定します。選択肢は入力スキーマの文字列 `enum` から取得します（1〜25件）。操作の状態には投稿 ID や設定値を渡します。実行中のファイル参照は次の呼び出しに持ち越せません。

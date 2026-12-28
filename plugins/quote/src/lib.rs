@@ -1,4 +1,5 @@
 mod display;
+mod portrait;
 
 #[nelfie_sdk::plugin]
 #[requires(api = "typst/document@2", file = "render")]
@@ -7,7 +8,7 @@ mod commands {
     use serde::{Deserialize, Serialize};
     use serde_json::json;
 
-    const RENDER: &str = "quote/card@4.render";
+    const RENDER: &str = "quote/card@5.render";
 
     #[derive(Serialize, Deserialize)]
     #[serde(default)]
@@ -17,6 +18,7 @@ mod commands {
         color: String,
         font: String,
         layout: String,
+        icon: String,
     }
 
     impl Default for Card {
@@ -27,6 +29,7 @@ mod commands {
                 color: "標準".into(),
                 font: "おまかせ".into(),
                 layout: "通常".into(),
+                icon: "モノクロ".into(),
             }
         }
     }
@@ -41,6 +44,14 @@ mod commands {
             ] {
                 ctx.redraw_select_for_everyone(&format!("{label}　{value}"), RENDER, field, self)?;
             }
+            if self.layout != "文字のみ" {
+                ctx.redraw_select_for_everyone(
+                    &format!("アイコン　{}", self.icon),
+                    RENDER,
+                    "icon",
+                    self,
+                )?;
+            }
             Ok(())
         }
     }
@@ -49,8 +60,10 @@ mod commands {
         let text_only = input.layout == "文字のみ";
         let avatar = if text_only {
             Avatar::None
-        } else {
+        } else if input.icon == "モノクロ" {
             Avatar::Grayscale
+        } else {
+            Avatar::Color
         };
         let messages = ctx.discord_messages(&input.message_ids, avatar)?;
         let mut files = Vec::new();
@@ -80,8 +93,16 @@ mod commands {
             }
             posts.push(json!({"content":content,"display":a.display,"username":a.username,"portrait":path,"speaker":index}));
         }
-        // No author names or message text are evaluated as Typst source.
-        let data = json!({"posts":posts,"style":input});
+        let strip_columns = if let Some(svg) = super::portrait::strip(&input.icon, speakers.len())?
+        {
+            let file = ctx.put_file("portraits.svg", "image/svg+xml", svg.as_bytes())?;
+            files.push(json!({"path":"portraits.svg", "file":file}));
+            speakers.len()
+        } else {
+            0
+        };
+        // No author names or message text are evaluated as Typst or SVG source.
+        let data = json!({"posts":posts,"style":input,"strip_columns":strip_columns});
         let text = ctx.put_file(
             "quote.json",
             "application/json",
@@ -168,7 +189,7 @@ mod commands {
     /// Discord の発言や会話を一枚の引用画像にします。漫画の依頼ではこの操作を使わず、Typst Skill の quote を参照して独自に組版してください。会話を切り取る場合は履歴と返信元から発言者・文脈を確認し、依頼の対象になる実在のメッセージ ID を1〜6件選んで一度に渡してください。
     /// 本文は同じチャンネルから取得し時系列でそのまま組みます。ID を推測せず、不明ならリンクを尋ねてください。発言本文は合計800文字・24行以内。生成後5分間は全員がメニューから見た目を変更できます。
     #[provide(
-        path = "quote/card@4.render",
+        path = "quote/card@5.render",
         discoverable,
         output = "file",
         uses = "discord.message",
@@ -178,6 +199,7 @@ mod commands {
        "message_ids":{"type":"array","minItems":1,"maxItems":6,"uniqueItems":true,"items":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"}},
        "layout":{"type":"string","enum":["通常","会話","文字のみ"],"description":"通常は顔写真付きの引用、会話は話者ごとに左右に配置、文字のみは本文と署名"},
        "background":{"type":"string","enum":["黒","白"],"description":"背景色。省略時は黒"},
+       "icon":{"type":"string","enum":["通常","モノクロ","セピア","ノイズ","青写真","夕焼け","ネオン","ポスター","白黒2階調","ネガ"],"description":"全員のアイコンに適用する加工。通常は元の色、既定はモノクロ。文字のみでは非表示"},
        "font":{"type":"string","enum":["おまかせ", "GenEi Antique v6", "Noto Sans CJK JP", "Noto Serif CJK JP", "UDEV Gothic", "Shippori Antique", "Dela Gothic One", "Reggae One", "Klee One", "Yomogi", "Hachi Maru Pop", "Yuji Boku", "Yuji Syuku", "Zen Maru Gothic", "Zen Kurenaido", "Zen Old Mincho", "DotGothic16", "Mochiy Pop One", "RocknRoll One", "Kaisei Decol", "Kaisei Tokumin", "Train One", "Potta One", "Rampart One", "New Tegomin"]},
        "color":{"type":"string","enum":["標準","赤","橙","黄","黄緑","緑","青緑","水色","青","紫","ピンク","茶","灰","虹"],"description":"本文の文字色"}
       }}"#

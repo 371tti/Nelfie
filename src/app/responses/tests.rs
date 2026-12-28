@@ -1584,8 +1584,8 @@ mod quote {
               let output=match last["call_id"].as_str(){
                   None=>tool("typst-skill_guide_1_read",json!({"topic":"quote"}),"guide"),
                   Some("guide")=>{
-                      assert!(last["output"].as_str().unwrap().contains("quote/card@4.render"));
-                      tool("quote_card_4_render",json!({"message_ids":["79","77","78"],"layout":"会話","color":"青"}),"draw")
+                      assert!(last["output"].as_str().unwrap().contains("quote/card@5.render"));
+                      tool("quote_card_5_render",json!({"message_ids":["79","77","78"],"layout":"会話","color":"青","icon":"セピア"}),"draw")
                   }
                   Some("draw")=>{
                       assert_eq!(last["output"][1]["type"],"input_image","{last}");
@@ -1652,7 +1652,8 @@ mod quote {
         let Reply::Attachments(files) = reply else {
             panic!()
         };
-        assert_eq!(files[0].controls.len(), 4);
+        assert_eq!(files[0].controls.len(), 5);
+        assert_eq!(files[0].controls[4].label, "アイコン　モノクロ");
         assert_eq!(files[0].controls[2].choices.len(), 25);
         let edit = &files[0].controls[0].custom_id;
         assert_eq!(files[0].controls[0].label, "背景　黒");
@@ -1747,7 +1748,7 @@ mod quote {
         grants.retain(|op, _| {
             matches!(
                 op.as_str(),
-                "quote/card@4.render" | "typst-skill/guide@1.read"
+                "quote/card@5.render" | "typst-skill/guide@1.read"
             )
         });
         app.change(42, &app.view(42)?.revision, "chat", Change::Apis(grants))?;
@@ -1773,8 +1774,18 @@ mod quote {
             panic!()
         };
         let doc = nelfie_document::Document::decode(&receive.try_recv()?).unwrap();
-        assert_eq!(doc.files.len(), 3);
+        assert_eq!(doc.files.len(), 4);
         let data = read(&doc);
+        assert_eq!(data["style"]["icon"], "セピア");
+        assert_eq!(data["strip_columns"], 2);
+        let strip = doc
+            .files
+            .iter()
+            .find(|f| f.path == "portraits.svg")
+            .unwrap();
+        let svg = std::str::from_utf8(&strip.data)?;
+        assert!(svg.contains("portrait-0.png") && svg.contains("portrait-1.png"));
+        assert!(!svg.contains("#panic"));
         let posts = data["posts"].as_array().unwrap();
         assert_eq!(
             posts
@@ -1792,7 +1803,10 @@ mod quote {
             (4, 3, "通常"),
             (2, 0, "白"),
             (3, 2, "Klee One"),
+            (4, 4, "通常"),
+            (2, 4, "ノイズ"),
             (4, 3, "文字のみ"),
+            (3, 3, "会話"),
         ] {
             let menu = &image.controls[index];
             assert!(menu.custom_id.starts_with("e:quote:"));
@@ -1813,11 +1827,37 @@ mod quote {
             if value == "文字のみ" {
                 assert_eq!(data["style"]["layout"], value);
                 assert_eq!(doc.files.len(), 1);
+                assert_eq!(image.controls.len(), 4);
+                assert_eq!(data["strip_columns"], 0);
             } else {
                 assert_eq!(
                     data["style"]["layout"],
-                    if index == 1 { "会話" } else { "通常" }
+                    if index == 1 || value == "会話" {
+                        "会話"
+                    } else {
+                        "通常"
+                    }
                 );
+                assert_eq!(image.controls.len(), 5);
+            }
+            if index == 4 && value == "通常" {
+                assert_eq!(data["strip_columns"], 0);
+                assert_eq!(doc.files.len(), 3);
+                let png = doc
+                    .files
+                    .iter()
+                    .find(|f| f.path == "portrait-0.png")
+                    .unwrap();
+                assert_eq!(
+                    png.data,
+                    include_bytes!("../../../web/nelfie.png").as_slice()
+                );
+            }
+            if value == "会話" {
+                assert_eq!(image.controls[4].label, "アイコン　ノイズ");
+                assert_eq!(data["strip_columns"], 2);
+                assert_eq!(data["style"]["background"], "白");
+                assert_eq!(data["style"]["font"], "Klee One");
             }
             if index == 2 {
                 assert_eq!(data["style"]["background"], "白");

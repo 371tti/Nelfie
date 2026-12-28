@@ -1,6 +1,6 @@
 [package]
 name = "typst-skill"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 description = "Chat に Typst の組版、フォント、引用画像、添付と図解の作例を提供します。描画や投稿の読み取りは別途許可が必要です。"
 
