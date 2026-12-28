@@ -140,6 +140,7 @@ impl Installed {
             .iter()
             .find(|o| o.name == action)
             .context("再描画 API がありません")?;
+        let everyone = draft.buttons[0].everyone;
         let mut actions = vec![];
         for (i, b) in draft.buttons.into_iter().enumerate() {
             let field = b.action.split_once('#').map(|(_, key)| key.to_string());
@@ -168,7 +169,7 @@ impl Installed {
             expires_ms,
             channel: Some(channel),
             actor: Actor::Discord(user),
-            everyone: false,
+            everyone,
             submit: false,
         };
         self.reserve(token.clone(), item)?;
@@ -381,8 +382,12 @@ impl App {
                 .filter(|p| p.expires_ms > now_ms())
                 .context(expired())?;
             ensure!(
-                item.channel == Some(channel) && item.actor == Actor::Discord(user),
-                InteractionDenied("画像を依頼した本人だけが元のチャンネルで変更できます。")
+                item.channel == Some(channel),
+                InteractionDenied("画像は元のチャンネルでのみ変更できます。")
+            );
+            ensure!(
+                item.everyone || item.actor == Actor::Discord(user),
+                InteractionDenied("画像を依頼した本人だけが変更できます。")
             );
             let op = plugin
                 .package

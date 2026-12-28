@@ -180,7 +180,7 @@ limit: 3
 api_key: ""
 ```
 
-整数と小数は既定値の型で区別します。正規表現は Rust の `regex` で照合します。通常設定は `ctx: &nelfie_sdk::Context` を受け取って `ctx.setting("greeting")?` で読み取れます。必須設定が不足していると有効化できません。保存時に対象プラグインの旧実行を失効させ、次の呼び出しから新設定を使います。
+整数と小数は既定値の型で区別します。正規表現は Rust の `regex` で照合します。通常設定は `ctx: &nelfie_sdk::Context` を受け取って `ctx.setting("greeting")?` で読み取れます。任意の文字列を空欄にして保存すると、`ctx.setting` は空文字列を返します。必須設定が不足していると有効化できません。保存時に対象プラグインの旧実行を失効させ、次の呼び出しから新設定を使います。
 
 Secret の既定値は空文字です。保存後は設定済みかどうかだけが画面に返り、空欄のまま保存すれば値を保持します。Secret は Core が暗号化して保存し、Wasm には渡しません。任意の外部 HTTP 認証への利用は未実装です。
 
@@ -321,10 +321,12 @@ ctx.call("typst/document@2.render", &serde_json::json!({
 [Quote の実装](../plugins/quote/src/lib.rs)では、同じプラグインの PNG を返す API に対して次の操作を登録します。
 
 ```rust
-ctx.redraw_button("白背景", "quote/card@2.render", &white_card)?;
-ctx.redraw_select("書体", "quote/card@2.render", "font", &card)?;
+ctx.redraw_select_for_everyone("背景", "quote/card@3.render", "background", &card)?;
+ctx.redraw_select_for_everyone("フォント", "quote/card@3.render", "font", &card)?;
 ```
 
 ボタンには変更後の入力、選択メニューには現在の入力と変更するフィールド名を指定します。選択肢は入力スキーマの文字列 `enum` から取得します（1〜25件）。操作の状態には投稿 ID や設定値を渡します。実行中のファイル参照は次の呼び出しに持ち越せません。
 
-Chat が最終回答に選んだ画像にも操作が付きます。元のチャンネルで依頼者が操作すると Core が API を再実行し、該当する添付だけを置き換えます。元の生成から5分で失効します。再描画を繰り返しても期限は延びません。
+`redraw_select_for_everyone` は元のチャンネルの全員が操作できます。`redraw_select` と `redraw_button` は依頼者専用です。同じ画像の操作はすべて同じ公開範囲にしてください。
+
+Chat が最終回答に選んだ画像にも操作が付きます。Core が操作した人の権限で API を再実行し、該当する添付だけを置き換えます。元の生成から5分で失効します。再描画を繰り返しても期限は延びません。

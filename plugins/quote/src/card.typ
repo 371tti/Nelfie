@@ -1,29 +1,29 @@
 #let data = json("quote.json")
 #let s = data.style
+#let light = s.background == "白"
 #let posts = data.posts
-#let classic = posts.len() == 1 and not s.manga
-#let paper = if s.white { white } else { black }
-#let ink = if s.white { black } else { white }
-#let shade = if s.white { luma(86) } else { luma(188) }
-#let palette = if s.white {
-  (standard: ink, mint: rgb("#006b5e"), rose: rgb("#b91a55"), gold: rgb("#915209"))
+#let classic = posts.len() == 1 and s.layout == "通常"
+#let paper = if light { white } else { black }
+#let ink = if light { black } else { white }
+#let shade = if light { luma(86) } else { luma(188) }
+#let palette = if light {
+  ("標準": ink, "ミント": rgb("#006b5e"), "ローズ": rgb("#b91a55"), "ゴールド": rgb("#915209"))
 } else {
-  (standard: ink, mint: rgb("#80f3d5"), rose: rgb("#ff9ec1"), gold: rgb("#ffda6e"))
+  ("標準": ink, "ミント": rgb("#80f3d5"), "ローズ": rgb("#ff9ec1"), "ゴールド": rgb("#ffda6e"))
 }
-#let paint = if s.rainbow {
-  let colors = if s.white {
+#let paint = if s.color == "虹色" {
+  let colors = if light {
     ("#c01b57", "#b05300", "#747000", "#037b51", "#007890", "#3544ce", "#a52ca2")
   } else {
     ("#ff799b", "#ffad61", "#ffeb75", "#82f58e", "#62ecff", "#9fbcff", "#ed9bff")
   }
   gradient.linear(..colors.map(c => rgb(c)), relative: "parent")
 } else { palette.at(s.color) }
-#let choice = s.at("font",default: "おまかせ")
-#let face = if choice != "おまかせ" { choice } else if s.manga { "GenEi Antique v6" } else { "Noto Sans CJK JP" }
+#let face = if s.font != "おまかせ" { s.font } else { "Noto Sans CJK JP" }
 #set page(width: 400pt, height: if classic { 210pt } else { auto }, margin: 0pt, fill: paper)
 #set text(font: (face, "Noto Color Emoji"), lang: "ja", fill: ink, size: 10pt)
 #set par(justify: false, leading: 0.52em, spacing: 0pt)
-#let words(p, size) = text(size: size, weight: if s.manga { "bold" } else { "medium" },
+#let words(p, size) = text(size: size, weight: "medium",
   fill: paint, p.content.split("\n").map(line => text(line)).join(linebreak()))
 #let signature(p) = text(size: 6.5pt, font: ("Noto Sans CJK JP", "Noto Color Emoji"), weight: "bold", p.display)
 #let portrait(p, side) = image(p.portrait, width: side, height: side, fit: "cover")
@@ -52,7 +52,7 @@
   })
 }
 #let exchange(p) = {
-  let reverse = calc.odd(p.speaker)
+  let reverse = s.layout == "会話" and calc.odd(p.speaker)
   let profile = box(width: 43pt, height: 43pt, radius: 50%, clip: true, portrait(p, 43pt))
   let body = align(if reverse { right } else { left })[
     #signature(p) #h(3pt) #text(size: 5.5pt, fill: shade, "@" + p.username)
@@ -64,10 +64,12 @@
   grid(columns: if reverse { widths.rev() } else { widths }, column-gutter: 13pt,
     align: horizon, ..if reverse { cells.rev() } else { cells })
 }
-#if s.manga {
-  import "manga.typ": comic
-  comic(posts, face, paint, paper, ink)
-} else if classic {
+#let plain(p) = align(center)[
+  #words(p, 13pt)
+  #v(7pt)
+  #signature(p) #h(3pt) #text(size: 6pt, fill: shade, "@" + p.username)
+]
+#if classic {
   single(posts.first())
 } else {
   block(width: 100%, inset: 20pt)[
@@ -77,7 +79,7 @@
         line(length: 100%, stroke: 0.4pt + shade)
         v(13pt)
       }
-      exchange(p)
+      if s.layout == "文字のみ" { plain(p) } else { exchange(p) }
     }
   ]
 }

@@ -331,6 +331,22 @@ impl Context {
         self.redraw_button(label, &format!("{operation}#{field}"), input)
     }
 
+    /// Let anyone in the original channel edit the image. All controls on
+    /// the same image must use the same audience.
+    pub fn redraw_select_for_everyone(
+        &self,
+        label: &str,
+        operation: &str,
+        field: &str,
+        input: &impl serde::Serialize,
+    ) -> Result<(), String> {
+        let state = serde_json::to_string(input).map_err(|e| e.to_string())?;
+        let menu = Button::new(label, &format!("{operation}#{field}"), 300)
+            .state(state)
+            .everyone();
+        interactions::add_button(&menu.0)
+    }
+
     pub fn discord_profile(&self, id: &str, avatar: Avatar) -> Result<DiscordProfile, String> {
         self.json(
             "discord.profile",

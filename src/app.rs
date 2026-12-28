@@ -471,6 +471,10 @@ impl App {
                     plugin.saved.settings == plugin.package.schema.guest(&all),
                     "保存済みの設定形式が不正です"
                 );
+                plugin
+                    .package
+                    .schema
+                    .restore_empty_strings(&mut plugin.saved.settings);
                 plugin.check_grants()?;
                 if plugin.saved.enabled
                     && plugin.availability(&self.0.host) != Availability::Available

@@ -1,3 +1,5 @@
+mod display;
+
 #[nelfie_sdk::plugin]
 #[requires(api = "typst/document@2", file = "render")]
 mod commands {
@@ -5,93 +7,59 @@ mod commands {
     use serde::{Deserialize, Serialize};
     use serde_json::json;
 
-    const RENDER: &str = "quote/card@2.render";
+    const RENDER: &str = "quote/card@3.render";
 
-    #[derive(Clone, Default, Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize)]
     #[serde(default)]
     struct Card {
         message_ids: Vec<String>,
-        manga: bool,
-        white: bool,
-        rainbow: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        font: Option<String>,
-        color: Color,
+        background: String,
+        color: String,
+        font: String,
+        layout: String,
     }
 
-    #[derive(Clone, Copy, Default, Deserialize, Serialize)]
-    #[serde(rename_all = "lowercase")]
-    enum Color {
-        #[default]
-        Standard,
-        Mint,
-        Rose,
-        Gold,
+    impl Default for Card {
+        fn default() -> Self {
+            Self {
+                message_ids: Vec::new(),
+                background: "黒".into(),
+                color: "標準".into(),
+                font: "おまかせ".into(),
+                layout: "通常".into(),
+            }
+        }
     }
 
     impl Card {
         fn controls(&self, ctx: &Context) -> Result<(), String> {
-            let (label, color) = match self.color {
-                Color::Standard => ("ミント", Color::Mint),
-                Color::Mint => ("ローズ", Color::Rose),
-                Color::Rose => ("ゴールド", Color::Gold),
-                Color::Gold => ("標準色", Color::Standard),
-            };
-            for (label, choice) in [
-                (
-                    if self.white { "黒背景" } else { "白背景" },
-                    Self {
-                        white: !self.white,
-                        ..self.clone()
-                    },
-                ),
-                (
-                    label,
-                    Self {
-                        color,
-                        rainbow: false,
-                        ..self.clone()
-                    },
-                ),
-                (
-                    if self.rainbow {
-                        "虹色を解除"
-                    } else {
-                        "虹色"
-                    },
-                    Self {
-                        rainbow: !self.rainbow,
-                        ..self.clone()
-                    },
-                ),
-                (
-                    if self.manga {
-                        "通常表示"
-                    } else {
-                        "漫画風"
-                    },
-                    Self {
-                        manga: !self.manga,
-                        ..self.clone()
-                    },
-                ),
+            for (label, field, value) in [
+                ("背景", "background", &self.background),
+                ("文字色", "color", &self.color),
+                ("フォント", "font", &self.font),
+                ("表示形式", "layout", &self.layout),
             ] {
-                ctx.redraw_button(label, RENDER, &choice)?;
+                ctx.redraw_select_for_everyone(&format!("{label}　{value}"), RENDER, field, self)?;
             }
-            let label = format!("書体　{}", self.font.as_deref().unwrap_or("おまかせ"));
-            ctx.redraw_select(&label, RENDER, "font", self)
+            Ok(())
         }
     }
 
     fn card(ctx: &Context, input: Card) -> Result<ApiOutput, String> {
-        let messages = ctx.discord_messages(&input.message_ids, Avatar::Grayscale)?;
+        let text_only = input.layout == "文字のみ";
+        let avatar = if text_only {
+            Avatar::None
+        } else {
+            Avatar::Grayscale
+        };
+        let messages = ctx.discord_messages(&input.message_ids, avatar)?;
         let mut files = Vec::new();
         let mut posts = Vec::new();
         let mut speakers = Vec::new();
         let mut count = 0;
         let mut lines = 0;
         for post in messages {
-            let content = post.content.trim();
+            let content = super::display::quote_text(post.content.trim());
             if content.is_empty() {
                 return Err("本文があるメッセージを選んでください。".into());
             }
@@ -106,7 +74,7 @@ mod commands {
                 .position(|id| id == &a.id)
                 .unwrap_or(speakers.len());
             let path = format!("portrait-{index}.png");
-            if index == speakers.len() {
+            if !text_only && index == speakers.len() {
                 files.push(json!({"path":path,"file":a.avatar.ok_or("アイコンがありません。")?}));
                 speakers.push(a.id);
             }
@@ -120,10 +88,6 @@ mod commands {
             data.to_string().as_bytes(),
         )?;
         files.push(json!({"path":"quote.json","file":text}));
-        if input.manga {
-            let layout = ctx.put_file("manga.typ", "text/plain", include_bytes!("manga.typ"))?;
-            files.push(json!({"path":"manga.typ","file":layout}));
-        }
         let output = ctx.call(
             "typst/document@2.render",
             &json!({"source":include_str!("card.typ"),"format":"png","files":files}),
@@ -135,7 +99,6 @@ mod commands {
     fn from_command(
         ctx: &Context,
         values: &str,
-        manga: Option<bool>,
         conversation: bool,
     ) -> Result<CommandResponse, String> {
         let message_ids = values
@@ -164,7 +127,7 @@ mod commands {
             ctx,
             Card {
                 message_ids,
-                manga: manga.unwrap_or(false),
+                layout: if conversation { "会話" } else { "通常" }.into(),
                 ..Default::default()
             },
         )? {
@@ -173,7 +136,7 @@ mod commands {
         }
     }
 
-    /// 投稿をアイコンと署名入りの画像にします。生成後5分間はボタンで編集できます。
+    /// 投稿をアイコンと署名入りの画像にします。生成後5分間は全員がメニューから編集できます。
     #[command(
         path = "quote",
         uses = "discord.message.menu",
@@ -184,12 +147,11 @@ mod commands {
     fn quote(
         ctx: &Context,
         #[arg("引用元のメッセージ ID またはリンク")] message_id: String,
-        #[arg("漫画風の演出を使う")] manga: Option<bool>,
     ) -> Result<CommandResponse, String> {
-        from_command(ctx, &message_id, manga, false)
+        from_command(ctx, &message_id, false)
     }
 
-    /// 複数の投稿を時系列で一枚の画像にします。生成後5分間はボタンで編集できます。
+    /// 複数の投稿を時系列で一枚の画像にします。生成後5分間は全員がメニューから編集できます。
     #[command(
         path = "quote-chat",
         uses = "discord.message",
@@ -199,15 +161,14 @@ mod commands {
     fn conversation(
         ctx: &Context,
         #[arg("同じチャンネルの投稿 ID またはリンクを空白・カンマ区切りで2〜6件")] messages: String,
-        #[arg("漫画風の演出を使う")] manga: Option<bool>,
     ) -> Result<CommandResponse, String> {
-        from_command(ctx, &messages, manga, true)
+        from_command(ctx, &messages, true)
     }
 
-    /// Discord の発言や会話を一枚の引用画像にします。会話を切り取る場合は履歴と返信元から発言者・文脈を確認し、依頼の対象になる実在のメッセージ ID を1〜6件選んで一度に渡してください。
-    /// 本文は同じチャンネルから取得し時系列でそのまま組みます。ID を推測せず、不明ならリンクを尋ねてください。発言本文は合計800文字・24行以内。依頼者は生成後5分間ボタンで見た目を変更できます。
+    /// Discord の発言や会話を一枚の引用画像にします。漫画の依頼ではこの操作を使わず、Typst Skill の quote を参照して独自に組版してください。会話を切り取る場合は履歴と返信元から発言者・文脈を確認し、依頼の対象になる実在のメッセージ ID を1〜6件選んで一度に渡してください。
+    /// 本文は同じチャンネルから取得し時系列でそのまま組みます。ID を推測せず、不明ならリンクを尋ねてください。発言本文は合計800文字・24行以内。生成後5分間は全員がメニューから見た目を変更できます。
     #[provide(
-        path = "quote/card@2.render",
+        path = "quote/card@3.render",
         discoverable,
         output = "file",
         uses = "discord.message",
@@ -215,11 +176,10 @@ mod commands {
         uses = "typst/document@2.render",
         parameters = r#"{"type":"object","additionalProperties":false,"required":["message_ids"],"properties":{
        "message_ids":{"type":"array","minItems":1,"maxItems":6,"uniqueItems":true,"items":{"type":"string","pattern":"^[1-9][0-9]{0,19}$"}},
-       "manga":{"type":"boolean","description":"漫画のコマ、集中線、吹き出しを使う"},
-       "white":{"type":"boolean","description":"白背景。省略時は黒背景"},
+       "layout":{"type":"string","enum":["通常","会話","文字のみ"],"description":"通常は顔写真付きの引用、会話は話者ごとに左右に配置、文字のみは本文と署名"},
+       "background":{"type":"string","enum":["黒","白"],"description":"背景色。省略時は黒"},
        "font":{"type":"string","enum":["おまかせ", "GenEi Antique v6", "Noto Sans CJK JP", "Noto Serif CJK JP", "UDEV Gothic", "Shippori Antique", "Dela Gothic One", "Reggae One", "Klee One", "Yomogi", "Hachi Maru Pop", "Yuji Boku", "Yuji Syuku", "Zen Maru Gothic", "Zen Kurenaido", "Zen Old Mincho", "DotGothic16", "Mochiy Pop One", "RocknRoll One", "Kaisei Decol", "Kaisei Tokumin", "Train One", "Potta One", "Rampart One", "New Tegomin"]},
-       "color":{"type":"string","enum":["standard","mint","rose","gold"]},
-       "rainbow":{"type":"boolean","description":"文字を虹色にする。color より優先"}
+       "color":{"type":"string","enum":["標準","ミント","ローズ","ゴールド","虹色"],"description":"本文の文字色"}
       }}"#
     )]
     fn render(ctx: &Context, input: Card) -> Result<ApiOutput, String> {

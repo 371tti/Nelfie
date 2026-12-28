@@ -275,8 +275,21 @@ impl Schema {
                 next.insert(key, value);
             }
         }
+        self.restore_empty_strings(&mut next);
         self.validate(&next)?;
         Ok(next)
+    }
+
+    // An explicitly cleared string is still a defined setting for the guest.
+    // Older saves omitted empty keys. Do not reapply a nonempty default or
+    // populate secret keys, for which absence means the credential was removed.
+    pub(crate) fn restore_empty_strings(&self, values: &mut Values) {
+        for def in &self.fields {
+            let field = &def.field;
+            if field.kind == "string" && !field.required {
+                values.entry(field.key.clone()).or_default();
+            }
+        }
     }
 
     fn known(&self, key: &str) -> Result<()> {
@@ -315,6 +328,15 @@ mod tests {
 
     fn patch(key: &str, value: &str) -> Values {
         Values::from([(key.into(), value.into())])
+    }
+
+    #[test]
+    fn clearing_a_public_string_keeps_it_readable_without_restoring_its_default() -> Result<()> {
+        let schema = Schema::parse("note: example\n# @secret\ntoken: ''")?;
+        let next = schema.apply(&schema.defaults(), patch("note", ""))?;
+        assert_eq!(schema.guest(&next), patch("note", ""));
+        assert!(!next.contains_key("token"));
+        Ok(())
     }
 
     #[test]

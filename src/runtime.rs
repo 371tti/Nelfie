@@ -349,7 +349,7 @@ impl Host {
             );
             for b in &self.buttons {
                 ensure!(
-                    !b.everyone
+                    b.everyone == self.buttons[0].everyone
                         && b.ttl_seconds == 300
                         && b.action.split('#').next() == Some(name)
                         && package.validators[name]

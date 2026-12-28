@@ -1482,6 +1482,22 @@ async fn ordinary_channel_posts_keep_only_opaque_images_and_do_not_invoke_ai() -
     assert!(saved["chat"]["records"]["images"]["10"].is_null());
     run(&app, 1, 10, "chat disable", &[]).await?;
     assert!(!app.collects_history(42, 10)?);
+    // A previously cleared optional string was absent from the persisted
+    // map. Reload the actual Wasm with that state and run a subscribed mention.
+    let mut saved: Value = serde_json::from_slice(&app.0.storage.read(42)?.unwrap())?;
+    saved["chat"]["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("guild_note");
+    app.0.storage.commit(42, &serde_json::to_vec(&saved)?)?;
+    drop(app);
+    let app = open()?;
+    assert!(matches!(
+        app.mention(42, 11, 3, "why?".into(), pending()).await?,
+        Some(Reply::Text(_))
+    ));
+    let body = requests.try_recv()?;
+    assert!(!body.to_string().contains("共通ルール"));
     Ok(())
 }
 
@@ -1512,7 +1528,7 @@ mod quote {
           .route("/api/v10/channels/10/messages/{id}",get(async |axum::extract::Path(id):axum::extract::Path<String>| Json(json!({
               "id":id,"guild_id":"42","channel_id":"10","type":0,
               "author":{"id":if id=="78"{"101"}else{"100"},"username":"sora","discriminator":"0","global_name":"そら"},
-              "content":"#panic(123)\n雨のち晴れ","timestamp":"2026-01-01T00:00:00.000000+00:00","tts":false,
+              "content":"#panic(123)\n雨のち晴れ \\[ads\\] \\[定義\\]","timestamp":"2026-01-01T00:00:00.000000+00:00","tts":false,
               "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false
           }))))
           .route("/v1/responses",post(async |Json(body):Json<Value>| {
@@ -1524,12 +1540,12 @@ mod quote {
               let output=match last["call_id"].as_str(){
                   None=>tool("typst-skill_guide_1_read",json!({"topic":"quote"}),"guide"),
                   Some("guide")=>{
-                      assert!(last["output"].as_str().unwrap().contains("quote/card@2.render"));
-                      tool("quote_card_2_render",json!({"message_ids":["79","77","78"],"manga":true}),"draw")
+                      assert!(last["output"].as_str().unwrap().contains("quote/card@3.render"));
+                      tool("quote_card_3_render",json!({"message_ids":["79","77","78"],"layout":"会話"}),"draw")
                   }
                   Some("draw")=>{
                       assert_eq!(last["output"][1]["type"],"input_image","{last}");
-                      json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"漫画にしました"}]})
+                      json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"会話を引用しました"}]})
                   }
                   _=>panic!()
               };
@@ -1592,16 +1608,17 @@ mod quote {
         let Reply::Attachments(files) = reply else {
             panic!()
         };
-        assert_eq!(files[0].controls.len(), 5);
+        assert_eq!(files[0].controls.len(), 4);
+        assert_eq!(files[0].controls[2].choices.len(), 25);
         let edit = &files[0].controls[0].custom_id;
-        assert_eq!(files[0].controls[0].label, "白背景");
+        assert_eq!(files[0].controls[0].label, "背景　黒");
         assert!(
             app.redraw(42, 10, 3, (edit, None), http.clone(), 1 << 20)
                 .await
                 .is_err()
         );
         assert!(
-            app.redraw(42, 11, 2, (edit, None), http.clone(), 1 << 20)
+            app.redraw(42, 11, 3, (edit, Some("白")), http.clone(), 1 << 20)
                 .await
                 .is_err()
         );
@@ -1610,7 +1627,10 @@ mod quote {
         assert!(!doc.source.contains("#panic"));
         let get = |name| &doc.files.iter().find(|a| a.path == name).unwrap().data;
         let text: Value = serde_json::from_slice(get("quote.json"))?;
-        assert_eq!(text["posts"][0]["content"], "#panic(123)\n雨のち晴れ");
+        assert_eq!(
+            text["posts"][0]["content"],
+            "#panic(123)\n雨のち晴れ [ads] [定義]"
+        );
         assert_eq!(text["posts"][0]["display"], "そら");
         assert!(
             !image::load_from_memory(get("portrait-0.png"))?
@@ -1618,12 +1638,12 @@ mod quote {
                 .has_color()
         );
         let (filename, updated) = app
-            .redraw(42, 10, 2, (edit, None), http.clone(), 1 << 20)
+            .redraw(42, 10, 3, (edit, Some("白")), http.clone(), 1 << 20)
             .await?;
         assert_eq!(filename.filename(), files[0].filename);
-        assert_eq!(updated.controls[0].label, "黒背景");
+        assert_eq!(updated.controls[0].label, "背景　白");
         assert!(
-            app.redraw(42, 10, 2, (edit, None), http.clone(), 1 << 20)
+            app.redraw(42, 10, 3, (edit, Some("白")), http.clone(), 1 << 20)
                 .await
                 .is_err()
         );
@@ -1638,11 +1658,11 @@ mod quote {
             )
             .unwrap()
         };
-        assert_eq!(read(&doc)["style"]["white"], true);
+        assert_eq!(read(&doc)["style"]["background"], "白");
         let rejected = updated.controls[0].custom_id.clone();
         filename.restore(&app, 42).await?;
         assert!(
-            app.redraw(42, 10, 2, (&rejected, None), http.clone(), 1 << 20)
+            app.redraw(42, 10, 2, (&rejected, Some("黒")), http.clone(), 1 << 20)
                 .await
                 .is_err()
         );
@@ -1650,7 +1670,7 @@ mod quote {
         let select = files[0]
             .controls
             .iter()
-            .find(|c| !c.choices.is_empty())
+            .find(|c| c.choices.iter().any(|s| s == "Klee One"))
             .unwrap();
         assert!(
             app.redraw(
@@ -1683,7 +1703,7 @@ mod quote {
         grants.retain(|op, _| {
             matches!(
                 op.as_str(),
-                "quote/card@2.render" | "typst-skill/guide@1.read"
+                "quote/card@3.render" | "typst-skill/guide@1.read"
             )
         });
         app.change(42, &app.view(42)?.revision, "chat", Change::Apis(grants))?;
@@ -1701,7 +1721,7 @@ mod quote {
             .await?;
         let turn = Turn {
             http: Some(http.clone()),
-            .."漫画にして".into()
+            .."会話を引用して".into()
         };
         let Some(Reply::Attachments(images)) =
             app.mention(42, 10, 2, turn, std::future::pending()).await?
@@ -1709,7 +1729,7 @@ mod quote {
             panic!()
         };
         let doc = nelfie_document::Document::decode(&receive.try_recv()?).unwrap();
-        assert_eq!(doc.files.len(), 4);
+        assert_eq!(doc.files.len(), 3);
         let data = read(&doc);
         let posts = data["posts"].as_array().unwrap();
         assert_eq!(
@@ -1719,19 +1739,46 @@ mod quote {
                 .collect::<Vec<_>>(),
             [0, 1, 0]
         );
-        assert_eq!(data["style"]["manga"], true);
-        assert_eq!(images[0].caption.as_deref(), Some("漫画にしました"));
-        let button = images[0]
-            .controls
-            .iter()
-            .find(|b| b.label == "虹色")
-            .unwrap();
-        assert!(button.custom_id.starts_with("e:quote:"));
-        app.redraw(42, 10, 2, (&button.custom_id, None), http, 1 << 20)
-            .await?;
-        let data = read(&nelfie_document::Document::decode(&receive.try_recv()?).unwrap());
-        assert_eq!(data["style"]["rainbow"], true);
-        assert_eq!(data["style"]["manga"], true);
+        assert_eq!(data["style"]["layout"], "会話");
+        assert_eq!(images[0].caption.as_deref(), Some("会話を引用しました"));
+        let mut image = images.into_iter().next().unwrap();
+        for (user, index, value) in [
+            (3, 1, "虹色"),
+            (4, 3, "通常"),
+            (2, 0, "白"),
+            (3, 2, "Klee One"),
+            (4, 3, "文字のみ"),
+        ] {
+            let menu = &image.controls[index];
+            assert!(menu.custom_id.starts_with("e:quote:"));
+            assert!(menu.choices.iter().any(|v| v == value));
+            (_, image) = app
+                .redraw(
+                    42,
+                    10,
+                    user,
+                    (&menu.custom_id, Some(value)),
+                    http.clone(),
+                    1 << 20,
+                )
+                .await?;
+            let doc = nelfie_document::Document::decode(&receive.try_recv()?).unwrap();
+            let data = read(&doc);
+            assert_eq!(data["style"]["color"], "虹色");
+            if value == "文字のみ" {
+                assert_eq!(data["style"]["layout"], value);
+                assert_eq!(doc.files.len(), 1);
+            } else {
+                assert_eq!(
+                    data["style"]["layout"],
+                    if index == 1 { "会話" } else { "通常" }
+                );
+            }
+            if index == 2 {
+                assert_eq!(data["style"]["background"], "白");
+                assert_eq!(data["style"]["font"], "Klee One");
+            }
+        }
         Ok(())
     }
 }
