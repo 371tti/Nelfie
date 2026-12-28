@@ -1,8 +1,8 @@
 [package]
 name = "senryu"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
-description = "会話に隠れた五・七・五を見つけ、詠んだ人と句をチャンネルごとに記録します。音数チェックと短歌にも対応します。"
+description = "文中に隠れた五・七・五を探し、発言者と句を記録します。地名・人名や半角カナ、絵文字交じりの投稿に対応。短歌や音数も調べられます。"
 
 [lib]
 crate-type = ["cdylib"]

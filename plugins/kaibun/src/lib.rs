@@ -25,20 +25,21 @@ fn mirror(surface: &str, kana: &str, minimum: usize) -> Option<Embed> {
 }
 
 fn find(text: &str, minimum: usize) -> Option<(String, Embed)> {
+    let mut best = None;
+    let mut longest = 0;
     for read in Reading::phrases(text) {
-        // Prefer the full phrase, including palindromes with commas.
-        let whole = (read.surface.as_str(), read.kana.as_str());
-        let parts = read.parts().filter(|_| !read.breaks.is_empty());
-        for (surface, kana) in std::iter::once(whole).chain(parts) {
+        for (surface, kana) in read.parts() {
             if surface.len() <= 96 * 3
+                && kana.len() > longest
                 && let Some(card) = mirror(surface, kana, minimum)
                 && !nelfie_kotoba::repeating(kana)
             {
-                return Some((surface.to_owned(), card));
+                best = Some((surface.to_owned(), card));
+                longest = kana.len();
             }
         }
     }
-    None
+    best
 }
 
 #[nelfie_sdk::plugin]
@@ -140,5 +141,40 @@ mod commands {
                 )
                 .field("History", "/kaibun list", false),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retains_the_longest_palindrome_with_normalized_spelling() {
+        for (input, expected) in [
+            ("トマト「ｼﾝ☆ﾌﾞﾝｼ」だよ", "シンブンシ"),
+            ("ちなみに「竹やぶ、焼けた！」ってどう？", "竹やぶ焼けた"),
+            ("しん・ふ\u{3099}ん✨し", "しんぶんし"),
+            ("ダンスが済んだ！", "ダンスが済んだ"),
+            ("私、負けましたわ。", "私負けましたわ"),
+            ("新☆聞☆紙", "新聞紙"),
+            ("世の中ね、顔か、お金かなのよ", "世の中ね顔かお金かなのよ"),
+        ] {
+            assert_eq!(
+                find(input, 3).map(|p| p.0),
+                Some(expected.to_owned()),
+                "{input}"
+            );
+        }
+        assert!(find("ｼﾝ･ﾌﾞﾝｼ", 6).is_none());
+        for input in [
+            "しん||秘密||ぶんし",
+            "しん<:a:123>ぶんし",
+            "しん`秘密`ぶんし",
+            "https://example.org/新聞紙",
+            "しんぶんじ",
+            "ト🍅ト🍅ト",
+        ] {
+            assert!(find(input, 3).is_none(), "{input}");
+        }
     }
 }

@@ -9,55 +9,15 @@ use std::collections::VecDeque;
     unsafe(link_section = "nelfie.open-jtalk.COPYING")
 )]
 static NOTICE: [u8; include_bytes!("../COPYING").len()] = *include_bytes!("../COPYING");
-const DICT: &[u8] = include_bytes!("../readings.bin");
-
-fn number(index: usize) -> usize {
-    u32::from_le_bytes(DICT[4 * index..4 * index + 4].try_into().unwrap()) as usize
-}
-
-fn entry(i: usize) -> (&'static [u8], &'static [u8]) {
-    let data = &DICT[(number(0) + 2) * 4..];
-    let start = number(i + 1);
-    let end = number(i + 2) & 0xff_ffff;
-    data[(start & 0xff_ffff)..end].split_at(start >> 24)
-}
-
-// Look for the longest prefix. After a miss only the common prefix of the
-// preceding entry and the query can still contain a match.
-fn lookup(text: &str) -> Option<(&str, String)> {
-    let mut query = text.as_bytes();
-    let mut hi = number(0);
-    while !query.is_empty() {
-        let mut lo = 0;
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            if entry(mid).0 <= query {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        let (key, kana) = entry(lo.checked_sub(1)?);
-        if query.starts_with(key) {
-            let reading = kana
-                .iter()
-                .map(|c| char::from_u32(0x3040 + u32::from(*c)).unwrap())
-                .collect();
-            return Some((&text[..key.len()], reading));
-        }
-        let n = key.iter().zip(query).take_while(|(a, b)| a == b).count();
-        query = &query[..n];
-        hi = lo - 1;
-    }
-    None
-}
-
-fn separator(c: char) -> bool {
-    c.is_whitespace() || "、。？！・…，．!?.,「」『』（）()".contains(c)
-}
+mod dictionary;
+use unicode_general_category::get_general_category;
+use unicode_normalization::UnicodeNormalization;
 
 fn small(c: char) -> bool {
-    "ゃゅょぁぃぅぇぉゎ".contains(c)
+    matches!(
+        c,
+        'ゃ' | 'ゅ' | 'ょ' | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゎ'
+    )
 }
 
 fn hiragana(c: char) -> char {
@@ -68,55 +28,43 @@ fn hiragana(c: char) -> char {
     }
 }
 
-// Discord markup must never become visible through a reply or a saved record.
-fn skip_markup(text: &str) -> Option<&str> {
-    for (start, end) in [
-        ("||", "||"),
-        ("```", "```"),
-        ("``", "``"),
-        ("`", "`"),
-        ("<", ">"),
-    ] {
-        if let Some(rest) = text.strip_prefix(start) {
-            return Some(rest.split_once(end).map_or("", |(_, tail)| tail));
-        }
-    }
-    if text.starts_with("http://") || text.starts_with("https://") {
-        return Some(text.trim_start_matches(|c: char| !c.is_whitespace()));
-    }
-    None
-}
-
 pub fn kanji(c: char) -> bool {
     matches!(c, '一'..='鿿' | '々')
 }
 
-fn word(tail: &str, first: char) -> Option<(&str, String)> {
-    if !matches!(first,'ぁ'..='ゖ'|'ァ'..='ヶ'|'ー') && !kanji(first) {
-        return None;
-    }
-    // The generator checks that no entry starts with more than eight kana.
-    if tail.chars().take(9).any(kanji)
-        && let Some(pair) = lookup(tail)
-    {
-        return Some(pair);
-    }
-    if kanji(first) || small(hiragana(first)) || first == 'ー' {
-        return None;
-    }
-    let mut len = first.len_utf8();
-    for c in tail[len..].chars() {
-        // Don't cut katakana words, or separate small kana from the preceding beat.
-        if !(small(hiragana(c))
-            || c == 'ー'
-            || (matches!(first, 'ァ'..='ヶ') && matches!(c, 'ァ'..='ヶ')))
-        {
-            break;
+fn japanese(c: char) -> bool {
+    matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヶ' | 'ー' | 'ｦ'..='ﾟ' | '\u{3099}'..='\u{309c}') || kanji(c)
+}
+
+// Inspect Discord syntax before dropping symbols. Never join across hidden text.
+fn skip_markup(text: &str) -> Option<&str> {
+    for (start, end) in [("||", "||"), ("```", "```"), ("``", "``"), ("`", "`")] {
+        if let Some(rest) = text.strip_prefix(start) {
+            return Some(rest.split_once(end).map_or("", |(_, tail)| tail));
         }
-        len += c.len_utf8();
     }
-    let word = &tail[..len];
-    Some((word, word.chars().map(hiragana).collect()))
+    if let Some(rest) = text.strip_prefix('<')
+        && let Some((_, tail)) = rest.split_once('>')
+    {
+        return Some(tail);
+    }
+    if ["http://", "https://", "www."].iter().any(|s| {
+        text.get(..s.len())
+            .is_some_and(|v| v.eq_ignore_ascii_case(s))
+    }) {
+        return Some(text.trim_start_matches(|c: char| {
+            !c.is_whitespace() && !matches!(c, ')' | '）' | '」' | '。')
+        }));
+    }
+    None
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Gap {
+    #[default]
+    None,
+    Symbol,
+    Quote,
 }
 
 #[derive(Debug)]
@@ -126,71 +74,173 @@ pub struct Reading {
     // Indexed by mora, with no cut inside a dictionary entry or katakana word.
     cuts: Vec<Option<(usize, usize)>>,
     pub breaks: Vec<usize>,
+    spaces: Vec<usize>,
+    sections: Vec<usize>,
+    inside_word: Vec<usize>,
 }
 
 impl Reading {
-    pub fn count(&self) -> usize {
-        self.cuts.len() - 1
-    }
-
-    fn take(tail: &mut &str, whole: bool) -> Self {
-        let mut result = Self {
+    fn empty() -> Self {
+        Self {
             surface: String::new(),
             kana: String::new(),
             cuts: vec![Some((0, 0))],
             breaks: Vec::new(),
-        };
-        let mut separated = false;
-        while let Some(c) = tail.chars().next() {
-            if c.is_whitespace() || "、，・,".contains(c) || (whole && separator(c)) {
-                separated = true;
-                *tail = &tail[c.len_utf8()..];
-                continue;
-            }
-            let Some((word, kana)) = word(tail, c) else {
-                break;
-            };
-            if separated && result.count() != 0 {
-                result.breaks.push(result.count());
-            }
-            separated = false;
-            let count = result.count() + kana.chars().filter(|c| !small(*c)).count();
-            result.surface.push_str(word);
-            result.kana.push_str(&kana);
-            result.cuts.resize(count, None);
-            result
-                .cuts
-                .push(Some((result.surface.len(), result.kana.len())));
-            *tail = &tail[word.len()..];
+            spaces: Vec::new(),
+            sections: Vec::new(),
+            inside_word: Vec::new(),
         }
-        result
     }
 
-    pub fn parse(mut text: &str) -> Option<Self> {
+    pub fn count(&self) -> usize {
+        self.cuts.len() - 1
+    }
+
+    fn finish(&mut self, out: &mut Vec<Self>) {
+        if self.count() > 0 {
+            out.push(std::mem::replace(self, Self::empty()));
+        }
+    }
+
+    // Spaces are explicit word boundaries. Decorations disappear before lookup
+    // so that 新☆聞☆紙 is still one dictionary entry.
+    fn append(
+        &mut self,
+        chars: &[char],
+        gaps: &[Gap],
+        out: &mut Vec<Self>,
+        whole: bool,
+    ) -> Option<()> {
+        if chars.is_empty() {
+            return Some(());
+        }
+        let path = dictionary::segment(chars);
+        let mut i = 0;
+        let mut kana_end = 0;
+        while i < chars.len() {
+            let first = chars[i];
+            let step = path[i];
+            let mut end = i + 1;
+            let start = self.kana.len();
+            if i < kana_end {
+                self.inside_word.push(self.count());
+            } else if step.kana == Some(&[]) {
+                kana_end = step.end;
+            }
+            if let Some(kana) = step.kana.filter(|s| !s.is_empty() && i >= kana_end) {
+                end = step.end;
+                self.kana.extend(
+                    kana.iter()
+                        .map(|&c| char::from_u32(0x3040 + u32::from(c)).unwrap()),
+                );
+            } else if kanji(first) || small(hiragana(first)) || first == 'ー' {
+                if whole {
+                    return None;
+                }
+                self.finish(out);
+                i += 1;
+                continue;
+            } else {
+                while end < chars.len()
+                    && (small(hiragana(chars[end]))
+                        || chars[end] == 'ー'
+                        || (gaps[end] == Gap::None
+                            && matches!(first, 'ァ'..='ヶ')
+                            && matches!(chars[end], 'ァ'..='ヶ')))
+                {
+                    end += 1;
+                }
+                self.kana
+                    .extend(chars[i..end].iter().copied().map(hiragana));
+            }
+            if self.count() > 0 && (i == 0 || gaps[i] != Gap::None) {
+                self.breaks.push(self.count());
+                if i == 0 || gaps[i] == Gap::Quote {
+                    self.sections.push(self.count());
+                }
+                if i == 0 {
+                    self.spaces.push(self.count());
+                }
+            }
+            self.surface.extend(&chars[i..end]);
+            let n = self.kana[start..].chars().filter(|&c| !small(c)).count();
+            self.cuts.resize(self.count() + n, None);
+            self.cuts.push(Some((self.surface.len(), self.kana.len())));
+            i = end;
+        }
+        Some(())
+    }
+
+    fn scan(mut text: &str, whole: bool) -> Option<Vec<Self>> {
+        let mut out = Vec::new();
+        let mut read = Self::empty();
+        let mut chars = Vec::new();
+        let mut gaps = Vec::new();
+        let mut gap = Gap::None;
+        while let Some(c) = text.chars().next() {
+            if japanese(c) {
+                let rest = text.trim_start_matches(japanese);
+                let run = &text[..text.len() - rest.len()];
+                // Restrict compatibility folding to Japanese input. A circled
+                // symbol or an emoji must not expand to an unrelated word.
+                for c in run
+                    .chars()
+                    .map(|c| match c {
+                        '゛' => '\u{3099}',
+                        '゜' => '\u{309a}',
+                        c => c,
+                    })
+                    .nfkc()
+                {
+                    if matches!(c, '\u{3099}' | '\u{309a}') {
+                        continue;
+                    }
+                    chars.push(c);
+                    gaps.push(std::mem::take(&mut gap));
+                }
+                text = rest;
+                continue;
+            }
+            let hidden = skip_markup(text);
+            text = hidden.unwrap_or(&text[c.len_utf8()..]);
+            if hidden.is_none() && !c.is_whitespace() {
+                match get_general_category(c).abbreviation() {
+                    "Cf" | "Mn" | "Me" => continue,
+                    category if category.starts_with(['P', 'S']) => {
+                        if "「」『』【】（）()〈〉《》“”‘’\"'".contains(c) {
+                            gap = Gap::Quote;
+                        } else if gap == Gap::None {
+                            gap = Gap::Symbol;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            read.append(&chars, &gaps, &mut out, whole)?;
+            chars.clear();
+            gaps.clear();
+            if !c.is_whitespace() {
+                if whole {
+                    return None;
+                }
+                read.finish(&mut out);
+            }
+        }
+        read.append(&chars, &gaps, &mut out, whole)?;
+        read.finish(&mut out);
+        Some(out)
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
         if text.chars().nth(96).is_some() {
             return None;
         }
-        let read = Self::take(&mut text, true);
-        (text.is_empty() && read.count() > 0).then_some(read)
+        Self::scan(text, true)?.pop()
     }
 
-    // Read a message once. Never join two phrases across hidden or unreadable text.
-    pub fn phrases(mut text: &str) -> impl Iterator<Item = Self> + '_ {
-        std::iter::from_fn(move || {
-            loop {
-                text = text.trim_start_matches(separator);
-                let c = text.chars().next()?;
-                if let Some(rest) = skip_markup(text) {
-                    text = rest;
-                    continue;
-                }
-                let read = Self::take(&mut text, false);
-                if read.count() > 0 {
-                    return Some(read);
-                }
-                text = &text[c.len_utf8()..];
-            }
-        })
+    pub fn phrases(text: &str) -> impl Iterator<Item = Self> {
+        Self::scan(text, false).unwrap().into_iter()
     }
 
     pub fn slice(&self, from: usize, to: usize) -> Option<(&str, &str)> {
@@ -199,9 +249,20 @@ impl Reading {
         Some((&self.surface[a..c], &self.kana[b..d]))
     }
 
+    // Compare the full message, quoted sections, then individual parts.
+    // This also preserves commas and decorations inside a quoted palindrome.
     pub fn parts(&self) -> impl Iterator<Item = (&str, &str)> {
+        let whole = std::iter::once((self.surface.as_str(), self.kana.as_str()));
+        let sections = [&self.sections, &self.breaks]
+            .into_iter()
+            .filter(|b| !b.is_empty())
+            .flat_map(|breaks| self.split(breaks));
+        whole.chain(sections)
+    }
+
+    fn split<'a>(&'a self, breaks: &'a [usize]) -> impl Iterator<Item = (&'a str, &'a str)> {
         let mut start = 0;
-        self.breaks
+        breaks
             .iter()
             .copied()
             .chain([self.count()])
@@ -214,16 +275,24 @@ impl Reading {
             })
     }
 
+    pub fn inside_word(&self, n: usize) -> bool {
+        self.inside_word.binary_search(&n).is_ok()
+    }
+
     pub fn boundary(&self, n: usize) -> bool {
         n == 0 || n == self.count() || self.breaks.binary_search(&n).is_ok()
     }
 
-    pub fn lines(&self, from: usize, sizes: &[usize]) -> Option<Vec<(&str, &str)>> {
+    pub fn lines<const N: usize>(
+        &self,
+        from: usize,
+        sizes: &[usize; N],
+    ) -> Option<[(&str, &str); N]> {
         let end = from + sizes.iter().sum::<usize>();
-        let breaks = &self.breaks[self.breaks.partition_point(|&b| b <= from)..];
+        let breaks = &self.spaces[self.spaces.partition_point(|&b| b <= from)..];
         let explicit = breaks.partition_point(|&b| b < end) == sizes.len() - 1;
         let mut n = from;
-        let mut lines = Vec::with_capacity(sizes.len());
+        let mut lines = [("", ""); N];
         for (i, &size) in sizes.iter().enumerate() {
             if explicit && i > 0 && breaks[i - 1] != n {
                 return None;
@@ -232,7 +301,7 @@ impl Reading {
             if kana.starts_with(['っ', 'ん', 'を']) || kana.ends_with('っ') {
                 return None;
             }
-            lines.push((surface, kana));
+            lines[i] = (surface, kana);
             n += size;
         }
         Some(lines)
@@ -394,6 +463,14 @@ mod tests {
     #[test]
     fn readings_keep_compounds_and_count_beats_instead_of_code_points() {
         for (s, k, n) in [
+            ("北海道", "ほっかいどう", 6),
+            ("法隆寺", "ほうりゅうじ", 5),
+            ("雪が降る", "ゆきがふる", 5),
+            ("桜が咲いた", "さくらがさいた", 7),
+            ("ｷｬｯﾁ", "きゃっち", 3),
+            ("猫🐱", "ねこ", 2),
+            ("コーヒー☕", "こーひー", 4),
+            ("しん\u{200b}ふ\u{3099}んし", "しんぶんし", 5),
             ("出張中", "しゅっちょうちゅう", 6),
             ("学校", "がっこう", 4),
             ("きっぷ", "きっぷ", 3),
@@ -412,7 +489,7 @@ mod tests {
             "||秘密||",
             "<@123>",
             "https://例.jp",
-            "猫🐱",
+            "猫🐱<@123>",
             "ゃく",
         ] {
             assert!(Reading::parse(s).is_none(), "{s}");

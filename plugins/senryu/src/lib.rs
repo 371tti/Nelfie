@@ -22,60 +22,75 @@ fn poem(lines: &[(&str, &str)]) -> Embed {
         .color(color)
 }
 
-// Avoid sliding a 17-mora window into arbitrary prose. Prefer an explicit
-// boundary or a natural start followed by a quotation or sentence ending.
-fn candidate(read: &Reading, start: usize, end: usize) -> bool {
-    let Some((before, _)) = read.slice(0, start) else {
-        return false;
-    };
-    let Some((after, _)) = read.slice(end, read.count()) else {
-        return false;
-    };
-    let begins = read.boundary(start)
-        || before.ends_with(['は', 'が', 'に', 'で', 'ば', 'と', 'も', 'を'])
-        || (read.surface[before.len()..].starts_with(kanji) && !before.ends_with(kanji));
-    begins
-        && (read.boundary(end)
-            || after.starts_with(['と', 'が', 'を'])
-            || [
-                "って",
-                "です",
-                "だよ",
-                "でした",
-                "のを",
-                "かな",
-                "だね",
-                "みたい",
-            ]
-            .iter()
-            .any(|s| after.starts_with(s)))
+// Punctuation and particles are hints, not a whitelist of sentence prefixes
+// and suffixes. All word-aligned windows compete, including those in prose.
+fn cut_score(read: &Reading, at: usize) -> i32 {
+    if read.boundary(at) {
+        return 8;
+    }
+    let (left, _) = read.slice(0, at).unwrap();
+    let (right, _) = read.slice(at, read.count()).unwrap();
+    if right.starts_with("って") || right.starts_with("です") || left.ends_with('だ') {
+        return 5;
+    }
+    if read.inside_word(at) {
+        return -14;
+    }
+    if left.ends_with(['ね', 'よ']) || left.ends_with("かな") || left.ends_with("けり") {
+        return 5;
+    }
+    if left.ends_with(['は', 'が', 'に', 'で', 'ば', 'と', 'も', 'を', 'や', 'へ']) {
+        return 3;
+    }
+    if right.starts_with(['は', 'が', 'に', 'を', 'の', 'っ', 'ん']) {
+        return -4;
+    }
+    if right.starts_with(kanji) && !left.ends_with(kanji) {
+        return 2;
+    }
+    0
 }
 
 fn find(text: &str, tanka: bool, automatic: bool) -> Option<(String, Embed)> {
-    'phrase: for read in Reading::phrases(text) {
+    let mut best = None;
+    let mut best_score = i32::MIN;
+    for read in Reading::phrases(text) {
         if read.count() < 17 {
             continue;
         }
         for start in 0..=read.count() - 17 {
-            let long = start + 31;
-            let short = start + 17;
-            let (end, lines) = if long <= read.count()
-                && candidate(&read, start, long)
-                && let Some(lines) = read.lines(start, &[5, 7, 5, 7, 7])
-            {
-                if !tanka {
-                    continue 'phrase;
-                }
-                (long, lines)
-            } else if candidate(&read, start, short)
-                && let Some(lines) = read.lines(start, &[5, 7, 5])
-            {
-                (short, lines)
-            } else {
+            let Some(short) = read.lines(start, &[5, 7, 5]) else {
                 continue;
             };
-            let (surface, kana) = read.slice(start, end)?;
-            if surface.len() > 96 * 3 || (automatic && nelfie_kotoba::repeating(kana)) {
+            let base = cut_score(&read, start)
+                + cut_score(&read, start + 5)
+                + cut_score(&read, start + 12);
+            let mut score = base + cut_score(&read, start + 17);
+            let mut lines = &short[..];
+            let mut end = start + 17;
+            let long;
+            if start + 31 <= read.count() && (tanka || (start == 0 && read.count() == 31)) {
+                long = read.lines(start, &[5, 7, 5, 7, 7]);
+                if let Some(verse) = &long {
+                    let extra = cut_score(&read, start + 24) + cut_score(&read, start + 31);
+                    if extra > 0 {
+                        // Leave other candidates in the same sentence eligible.
+                        if !tanka {
+                            continue;
+                        }
+                        score += extra;
+                        lines = verse;
+                        end = start + 31;
+                    }
+                }
+            }
+            if score <= best_score || (score < 0 && read.count() != end - start) {
+                continue;
+            }
+            let (surface, kana) = read.slice(start, end).unwrap();
+            if surface.len() > 96 * 3
+                || ((automatic || read.count() > end - start) && nelfie_kotoba::repeating(kana))
+            {
                 continue;
             }
             let verse = lines
@@ -83,10 +98,11 @@ fn find(text: &str, tanka: bool, automatic: bool) -> Option<(String, Embed)> {
                 .map(|(line, _)| *line)
                 .collect::<Vec<_>>()
                 .join("\n");
-            return Some((verse, poem(&lines)));
+            best = Some((verse, poem(lines)));
+            best_score = score;
         }
     }
-    None
+    best
 }
 
 fn feedback(read: &Reading) -> Embed {
@@ -209,5 +225,69 @@ mod commands {
             "Senryu",
             "/senryu check text:寝る前に 動画をひとつ もう朝だ",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranks_embedded_verses_without_requiring_a_quotation_or_sentence_ending() {
+        for (input, expected) in [
+            (
+                "この前は寝る前に動画をひとつもう朝だけどいいと思う",
+                "寝る前に\n動画をひとつ\nもう朝だ",
+            ),
+            (
+                "この前は寝る前に動画をひとつもう朝だなんてね",
+                "寝る前に\n動画をひとつ\nもう朝だ",
+            ),
+            (
+                "さてさて横浜で山田太郎と待ち合わせらしいです",
+                "横浜で\n山田太郎と\n待ち合わせ",
+            ),
+            (
+                "むかし古池や蛙飛びこむ水の音なんて習ったなあ",
+                "古池や\n蛙飛びこむ\n水の音",
+            ),
+            (
+                "途中で「寝る前に🌙動画をひとつ🎬もう朝だ！」と続く",
+                "寝る前に\n動画をひとつ\nもう朝だ",
+            ),
+            (
+                "彼が言うには夏草や兵どもが夢の跡らしいね",
+                "夏草や\n兵どもが\n夢の跡",
+            ),
+        ] {
+            for (tanka, automatic) in [(false, true), (true, false)] {
+                assert_eq!(
+                    find(input, tanka, automatic).map(|p| p.0),
+                    Some(expected.to_owned()),
+                    "{input}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_splices_and_respects_explicit_meter() {
+        for s in [
+            "これは普通の文章です川柳ではありません",
+            "普通の会話をしているだけなのに何故だろう",
+            "寝る前に<@123>動画をひとつもう朝だ",
+            "寝る前に||秘密||動画をひとつもう朝だ",
+            "寝る前に`秘密`動画をひとつもう朝だ",
+            "きょうはもうね ほんとにねむい ねたいよ",
+            "ああああああああああああああああああああああ",
+        ] {
+            assert!(find(s, false, true).is_none(), "{s}");
+        }
+        let tanka = "会議中猫が画面に入ってくみんなの顔が笑顔に変わる";
+        assert!(find(tanka, false, true).is_none());
+        assert_eq!(
+            find(tanka, true, true).unwrap().0,
+            "会議中\n猫が画面に\n入ってく\nみんなの顔が\n笑顔に変わる"
+        );
     }
 }

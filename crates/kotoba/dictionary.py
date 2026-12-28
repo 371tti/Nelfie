@@ -31,15 +31,22 @@ def entries(base=1, key=b""):
         yield from entries(child, key + bytes([byte]))
 
 
-def readings(variants):
+def readings(word, variants):
     for i in variants:
         cost, offset = struct.unpack_from("<hI", dic, tokens + 16 * i + 6)
         start = features + offset
         parts = dic[start:dic.index(0, start)].decode().split(",")
-        if len(parts) < 9 or parts[1] == "固有名詞" or not re.fullmatch("[ァ-ヶー]+", parts[7]):
+        if len(parts) < 9 or not re.fullmatch("[ァ-ヶー]+", parts[7]):
             continue
         reading = "".join(chr(ord(c) - 96) if c != "ー" else c for c in parts[7])
-        yield cost, reading, parts[0]
+        # Common words generally win over names with the same spelling.
+        if parts[1] == "固有名詞":
+            cost += 2000
+        # Prefer inflected stems (咲い + た, 済ん + だ) to single-character
+        # nouns. Avoid mistaking a following particle for a rare verb (雪が).
+        if parts[0] in ("動詞", "形容詞") and re.search("[一-鿿][ぁ-ゖ]+$", word):
+            cost += 2000 if parts[5] == "未然形" else -2000
+        yield cost, reading
 
 
 # Prefer common standalone readings over specialised dictionary senses.
@@ -50,30 +57,50 @@ overrides = {
     "出張中": "しゅっちょうちゅう", "会議中": "かいぎちゅう", "仕事中": "しごとちゅう", "勉強中": "べんきょうちゅう",
     "配信中": "はいしんちゅう", "通話中": "つうわちゅう", "作業中": "さぎょうちゅう",
     "寝落ち": "ねおち", "古池": "ふるいけ", "回線落ち": "かいせんおち",
+    "兵ども": "つわものども", "金": "かね", "お金": "おかね",
+    "二羽": "にわ", "一羽": "いちわ", "日々": "ひび", "日和": "ひより",
+    "呟く": "つぶやく", "既読": "きどく", "未読": "みどく", "推し": "おし",
+    "推し活": "おしかつ", "鯖落ち": "さばおち", "飯テロ": "めしてろ",
+    "令和": "れいわ", "新元号": "しんげんご", "在宅勤務": "ざいたくきんむ",
 }
 words = {}
 for word, variants in entries():
     if not re.fullmatch("[ぁ-ゖァ-ヶー一-鿿々]+", word):
         continue
+    if re.fullmatch("[ぁ-ゖ]{2,}", word):
+        # Frequent kana words are soft hints for verse boundaries. Their
+        # readings are already known, so reserve an empty reading for them.
+        best = min(readings(word, variants), default=None)
+        if best and best[1] == word and best[0] <= (5000 if len(word) == 2 else 7000):
+            words[word] = (best[0], "")
+        continue
     if not re.search("[一-鿿々]", word):
         continue
-    best = min(readings(variants), default=None)
+    best = min(readings(word, variants), default=None)
     if best:
-        words[word] = best[1]
-words.update(overrides)
+        words[word] = best
+for word, reading in overrides.items():
+    words[word] = (6000 if len(word) == 1 else 2000, reading)
 
-# Sorted, directly searchable in Wasm. High byte = UTF-8 key length.
-# The next offset terminates the reading, encoded as single-byte kana.
+# Index by the first BMP character, which need not be stored with every key.
+# The remaining UTF-16BE units sort in byte order. Each offset packs a
+# 4-bit token cost, 5-bit suffix length and 23-bit byte position.
+buckets = []
 offsets = bytearray()
 data = bytearray()
-for word, reading in sorted(words.items()):
-    assert re.search("[一-鿿々]", word[:9]), word  # See word() in src/lib.rs
-    key = word.encode()
-    offsets += struct.pack("<I", len(data) | (len(key) << 24))
+for i, (word, (cost, reading)) in enumerate(sorted(words.items())):
+    while len(buckets) <= ord(word[0]) - 0x3000:
+        buckets.append(i)
+    key = word[1:].encode("utf-16-be")
+    assert len(key) // 2 < 32
+    weight = min(15, max(1, (cost + 500) // 1000))
+    offsets += struct.pack("<I", len(data) | (len(key) // 2 << 23) | (weight << 28))
     data += key
     data += bytes(ord(c) - 0x3040 for c in reading)
+buckets.extend([len(words)] * (0xA001 - 0x3000 - len(buckets)))
+assert len(data) < 1 << 23
 offsets += struct.pack("<I", len(data))
-assert len(data) < 1 << 24
-(here / "readings.bin").write_bytes(struct.pack("<I", len(words)) + offsets + data)
+index = struct.pack(f"<{len(buckets)}I", *buckets)
+(here / "readings.bin").write_bytes(index + offsets + data)
 (here / "COPYING").write_bytes((source / "COPYING").read_bytes())
 print(len(words), "readings")
