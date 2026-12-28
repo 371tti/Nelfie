@@ -36,6 +36,24 @@ impl Records {
         self.channels.get(&id).map(String::as_str)
     }
 
+    // Merge under the guild lock, including other cards accepted during rendering.
+    fn append(&mut self, channel: u64, entry: crate::services::ChannelAppend) -> Result<()> {
+        let mut items: Vec<serde_json::Value> = self
+            .channel(channel)
+            .map(serde_json::from_str)
+            .transpose()
+            .context("画像の作成履歴が不正です")?
+            .unwrap_or_default();
+        items.truncate(usize::from(entry.keep.get()) - 1);
+        items.insert(0, entry.append_on_create);
+        let value = serde_json::to_string(&items)?;
+        ensure!(
+            value.len() <= crate::resources::MAX_RECORD,
+            UserError("このチャンネルの履歴の保存容量を超えました。".into())
+        );
+        Self::write(&mut self.channels, channel, value, 4096)
+    }
+
     pub(super) fn clear_watches(&mut self) {
         self.watches.clear();
         self.last_reply.clear();
@@ -105,6 +123,21 @@ pub(super) struct Snapshot {
 }
 
 impl App {
+    fn check_storage(&self, plugin: &super::Installed, before: &super::Saved) -> Result<()> {
+        let manifest = &plugin.package.manifest;
+        let budget = self.budget(manifest);
+        let used = plugin.saved.storage_bytes();
+        // A host may have reduced its limit since the data was saved. Allow cleanup.
+        ensure!(
+            used <= budget.storage_bytes() || used <= before.storage_bytes(),
+            UserError(format!(
+                "このサーバーでの {} の保存容量（{} KiB）を超えるため、変更を保存できませんでした。",
+                manifest.id, budget.storage_kib
+            ))
+        );
+        Ok(())
+    }
+
     pub(super) fn read_records(
         &self,
         guild: u64,
@@ -256,17 +289,7 @@ impl App {
                     .retain_images(snapshot.channel, value, sources);
             }
             output = snapshot.apply(&mut plugin.saved, &call.command.name, output)?;
-            // The reply and a staged profile change are one transaction. A host may
-            // have reduced its limit since the data was last saved. Allow cleanup.
-            let budget = self.budget(&call.package.manifest);
-            let used = plugin.saved.storage_bytes();
-            ensure!(
-                used <= budget.storage_bytes() || used <= state.plugins[id].saved.storage_bytes(),
-                UserError(format!(
-                    "このサーバーでの {id} の保存容量（{} KiB）を超えるため、変更を保存できませんでした。",
-                    budget.storage_kib
-                ))
-            );
+            self.check_storage(plugin, &state.plugins[id].saved)?;
         }
         let controls = plugin.issue_buttons(actor, call.channel, buttons)?;
         // Only final attachments count. Previews discarded by Chat never get tokens.
@@ -279,12 +302,16 @@ impl App {
                 .count()
                 .div_ceil(5);
             for file in files {
-                if let Some(draft) = file.redraw.take() {
+                if let Some(mut draft) = file.redraw.take() {
                     let owner = next
                         .plugins
                         .get_mut(&draft.provider)
-                        .filter(|p| p.saved.enabled && p.saved.digest == draft.digest)
+                        .filter(|p| p.saved.enabled && p.revision == draft.revision)
                         .context("画像の提供元が変更されました")?;
+                    if let Some(entry) = draft.append.take() {
+                        owner.saved.records.append(channel, entry)?;
+                        self.check_storage(owner, &state.plugins[&draft.provider].saved)?;
+                    }
                     owner.issue_redraw(*user, channel, file, *draft, None)?;
                     let menus = file
                         .controls

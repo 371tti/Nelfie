@@ -28,9 +28,17 @@ pub struct Services {
     files: Arc<Semaphore>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChannelAppend {
+    pub append_on_create: serde_json::Value,
+    pub keep: std::num::NonZeroU16,
+}
+
 pub(crate) struct Redraw {
     pub provider: String,
-    pub digest: String,
+    pub revision: String,
+    pub append: Option<ChannelAppend>,
     pub buttons: Vec<crate::runtime::Button>,
 }
 

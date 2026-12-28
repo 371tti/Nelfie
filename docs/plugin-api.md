@@ -97,7 +97,7 @@ fn double_number(_: &nelfie_sdk::Context, input: std::collections::BTreeMap<Stri
 
 ### 提供元のチャンネル記録を読み取る
 
-`#[provide(path = "senryu/history@1.list", discoverable, uses = "storage.channel")]` のように宣言すると、SDK は提供元自身が保存したチャンネル記録を `ctx.channel` に渡します。Discord で呼び出しを開始した Guild とチャンネルに固定され、提供関数からは読み取り専用です。Web 試行と補完からは参照できません。SDK による記録の読み取りは API 呼び出し枠を1回使います。
+`#[provide(path = "senryu/history@1.list", discoverable, uses = "storage.channel")]` のように宣言すると、SDK は提供元自身が保存したチャンネル記録を `ctx.channel` に渡します。Discord で呼び出しを開始した Guild とチャンネルに固定され、提供関数から記録全体の上書きはできません。編集可能な PNG には[作成時の追記](sdk.md#添付画像の再描画)を指定できます。Web 試行と補完からは参照できません。SDK による記録の読み取りは API 呼び出し枠を1回使います。
 
 [川柳・回文の例](kotoba.md#chat-から記録を振り返る)では提供元が記録を絞り込み、呼び出し元に渡す項目を決めています。公開するデータの範囲を操作の説明に明記してください。
 

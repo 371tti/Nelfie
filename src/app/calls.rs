@@ -5,7 +5,7 @@ mod optional;
 use crate::{
     policy,
     runtime::Kind,
-    services::{Data, Destination, UserError, valid_operation},
+    services::{ChannelAppend, Data, Destination, UserError, valid_operation},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -57,7 +57,8 @@ pub struct Access {
     guild: u64,
     channel: Option<u64>,
     caller: String,
-    revision: String,
+    pub(crate) revision: String,
+    pub(crate) append: Option<ChannelAppend>,
     files: Arc<Semaphore>,
     destination: Destination,
     turn: Option<Arc<Turn>>,
@@ -93,6 +94,7 @@ impl Access {
                 channel: call.channel,
                 caller: call.package.manifest.id.clone(),
                 revision: call.revision.clone(),
+                append: None,
                 files: call.files.clone(),
                 destination,
                 turn: call.turn.clone(),
@@ -125,6 +127,7 @@ impl Access {
             channel: self.channel,
             caller: target.package.manifest.id.clone(),
             revision: target.revision.clone(),
+            append: None,
             files: target.files.clone(),
             destination: self.destination,
             turn: None,
@@ -215,7 +218,7 @@ impl Access {
     }
 
     pub(crate) async fn call(
-        &self,
+        &mut self,
         operation: &str,
         input: String,
         optional: bool,
@@ -224,8 +227,11 @@ impl Access {
             !self.turn.as_ref().is_some_and(|turn| turn.passive) || operation == policy::CONTEXT,
             "通常投稿の記録中は発言情報だけ取得できます"
         );
-        // Context is read once and progress has its own per-response limit.
-        if !matches!(operation, policy::CONTEXT | policy::PROGRESS) {
+        // Staging an append is local and limited to one. Channel reads charge below.
+        if !matches!(
+            operation,
+            policy::CONTEXT | policy::PROGRESS | policy::CHANNEL
+        ) {
             self.charge()?;
         }
         if valid_operation(operation) {
@@ -318,18 +324,25 @@ impl Access {
             .await
     }
 
-    fn channel_record(&self, arguments: Value) -> Result<Data> {
-        ensure!(
-            !self.completing && arguments == serde_json::json!({}),
-            "記録の読み取り条件が不正です"
-        );
+    fn channel_record(&mut self, arguments: Value) -> Result<Data> {
+        ensure!(!self.completing, "補完中は記録を利用できません");
         // The origin fixes the channel. The nested caller owns the records,
         // even when a different plugin initiated the request.
         let channel = self.channel.context(UserError(
             "チャンネルの記録は Discord からのみ参照できます。".into(),
         ))?;
         let state = self.app.guild(self.guild)?;
-        let record = self.current(&state)?.saved.records.channel(channel);
+        let owner = self.current(&state)?;
+        if arguments != serde_json::json!({}) {
+            ensure!(
+                self.append.is_none(),
+                "画像の作成記録は一度だけ指定できます"
+            );
+            self.append = Some(serde_json::from_value(arguments)?);
+            return Ok(Data::Json("null".into()));
+        }
+        self.charge()?;
+        let record = owner.saved.records.channel(channel);
         Ok(Data::Json(serde_json::to_string(&record)?))
     }
 

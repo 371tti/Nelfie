@@ -381,6 +381,15 @@ impl Context {
         }
     }
 
+    /// Stage one entry for this editable PNG. Only the initial Discord response
+    /// prepends it to this plugin's channel JSON array, retaining the newest `keep`.
+    pub fn append_on_create(&self, entry: &impl serde::Serialize, keep: u16) -> Result<(), String> {
+        self.json(
+            "storage.channel",
+            &serde_json::json!({"append_on_create":entry,"keep":keep}),
+        )
+    }
+
     /// Invoke a declared operation returning small structured data.
     pub fn json<T: serde::de::DeserializeOwned>(
         &self,

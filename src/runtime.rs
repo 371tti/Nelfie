@@ -320,6 +320,16 @@ fn guest_error(host: &mut Host, message: String) -> anyhow::Error {
 
 impl Host {
     // Preserve the original provider across nested calls and Chat draft selection.
+    fn validate_creation(&self, attachment: bool) -> Result<()> {
+        if self.access.as_ref().is_some_and(|a| a.append.is_some()) {
+            ensure!(
+                attachment && !self.buttons.is_empty(),
+                "作成記録には編集可能な画像が必要です"
+            );
+        }
+        Ok(())
+    }
+
     fn take_output(
         &mut self,
         file: Resource<File>,
@@ -358,9 +368,14 @@ impl Host {
                     "再描画の操作または引数が不正です"
                 );
             }
+            let access = self
+                .access
+                .as_mut()
+                .context("再描画の実行権限がありません")?;
             image.redraw = Some(Box::new(crate::services::Redraw {
                 provider: package.manifest.id.clone(),
-                digest: package.digest.clone(),
+                revision: access.revision.clone(),
+                append: access.append.take(),
                 buttons: std::mem::take(&mut self.buttons),
             }));
         }
@@ -488,7 +503,7 @@ impl services::Host for Host {
         if optional && !self.optional(&operation) {
             return Err("この操作は許可されていません".into());
         }
-        let Some(access) = &self.access else {
+        let Some(access) = &mut self.access else {
             return Err(format!(
                 "ローカル試行では API を呼び出せません ({operation})"
             ));
@@ -753,6 +768,9 @@ impl Runtime {
             .await
             .map_err(execution_error)?
             .map_err(|message| guest_error(store.data_mut(), message))?;
+        store
+            .data()
+            .validate_creation(matches!(output, services::Output::Attachment(_)))?;
         match (op.output, output) {
             (Kind::Json, services::Output::Json(value)) => {
                 ensure!(
@@ -857,6 +875,7 @@ impl Runtime {
             .map_err(execution_error)?
             .map_err(|message| guest_error(store.data_mut(), message))?;
         let host = store.data_mut();
+        host.validate_creation(matches!(output, CommandResponse::Attachment(_)))?;
         let allowed = |op: &str| command.uses.iter().any(|id| id == op);
         ensure!(
             request.message.is_none() || host.buttons.is_empty(),

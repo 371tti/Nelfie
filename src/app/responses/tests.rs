@@ -1560,6 +1560,85 @@ mod quote {
     use serde_json::{Value, json};
     use std::sync::Arc;
 
+    async fn respond(Json(body): Json<Value>) -> Json<Value> {
+        let last = body["input"].as_array().unwrap().last().unwrap();
+        let tool = |name: &str, args: Value, key: &str| {
+            let t = body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"].as_str().unwrap().ends_with(name))
+                .unwrap();
+            json!({"type":"function_call","name":t["name"],"arguments":args.to_string(),"call_id":key})
+        };
+        let output = match last["call_id"].as_str() {
+            None if last.to_string().contains("満杯の履歴") => {
+                tool("quote_history_1_list", json!({"keyword":"星"}), "large")
+            }
+            Some("large") => {
+                let page: Value = serde_json::from_str(last["output"].as_str().unwrap()).unwrap();
+                assert_eq!(page["total"], 100, "{page}");
+                assert_eq!(page["next_offset"], 2);
+                assert_eq!(
+                    page["entries"][1]["posts"][0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .chars()
+                        .count(),
+                    800
+                );
+                json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"100件あります"}]})
+            }
+            None if last.to_string().contains("引用履歴") => tool(
+                "quote_history_1_list",
+                json!({"author_id":"101","keyword":"青空"}),
+                "recall",
+            ),
+            Some("recall") => {
+                let page: Value = serde_json::from_str(last["output"].as_str().unwrap()).unwrap();
+                assert_eq!(page["total"], 1, "{page}");
+                let posts = &page["entries"][0]["posts"];
+                assert_eq!(posts[0]["message_id"], "77");
+                assert_eq!(posts[1]["author_id"], "101");
+                assert_eq!(posts[1]["content"], "青空");
+                assert_eq!(posts[2]["message_id"], "79");
+                json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"青空を見つけました"}]})
+            }
+            None => tool(
+                "typst-skill_guide_1_read",
+                json!({"topic":"quote"}),
+                "guide",
+            ),
+            Some("guide") => {
+                assert!(
+                    last["output"]
+                        .as_str()
+                        .unwrap()
+                        .contains("quote/card@5.render")
+                );
+                tool(
+                    "quote_card_5_render",
+                    json!({"message_ids":["80"]}),
+                    "draft",
+                )
+            }
+            Some("draft") => {
+                assert_eq!(last["output"][1]["type"], "input_image", "{last}");
+                tool(
+                    "quote_card_5_render",
+                    json!({"message_ids":["79","77","78"],"layout":"会話","color":"青","icon":"セピア"}),
+                    "draw",
+                )
+            }
+            Some("draw") => {
+                assert_eq!(last["output"][1]["type"], "input_image", "{last}");
+                json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"会話を引用しました"}]})
+            }
+            _ => panic!(),
+        };
+        Json(json!({"status":"completed","output":[output]}))
+    }
+
     #[tokio::test]
     #[ignore = "requires the Rust wasm32-unknown-unknown target"]
     async fn quote_passes_user_text_as_data_and_scopes_the_lookup() -> Result<()> {
@@ -1567,34 +1646,15 @@ mod quote {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let origin = format!("http://{addr}");
-        let (send, mut receive) = tokio::sync::mpsc::channel(1);
+        let (send, mut receive) = tokio::sync::mpsc::channel(2);
         let router=Router::new()
           .route("/api/v10/channels/10/messages/{id}",get(async |axum::extract::Path(id):axum::extract::Path<String>| Json(json!({
               "id":id,"guild_id":"42","channel_id":"10","type":0,
               "author":{"id":if id=="78"{"101"}else{"100"},"username":"sora","discriminator":"0","global_name":"そら"},
-              "content":"#panic(123)\n雨のち晴れ \\[ads\\] \\[定義\\]","timestamp":"2026-01-01T00:00:00.000000+00:00","tts":false,
+              "content":if id == "78" { "青空" } else { "#panic(123)\n雨のち晴れ \\[ads\\] \\[定義\\]" },"timestamp":"2026-01-01T00:00:00.000000+00:00","tts":false,
               "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false
           }))))
-          .route("/v1/responses",post(async |Json(body):Json<Value>| {
-              let last=body["input"].as_array().unwrap().last().unwrap();
-              let tool=|name:&str,args:Value,key:&str|{
-                  let t=body["tools"].as_array().unwrap().iter().find(|t|t["name"].as_str().unwrap().ends_with(name)).unwrap();
-                  json!({"type":"function_call","name":t["name"],"arguments":args.to_string(),"call_id":key})
-              };
-              let output=match last["call_id"].as_str(){
-                  None=>tool("typst-skill_guide_1_read",json!({"topic":"quote"}),"guide"),
-                  Some("guide")=>{
-                      assert!(last["output"].as_str().unwrap().contains("quote/card@5.render"));
-                      tool("quote_card_5_render",json!({"message_ids":["79","77","78"],"layout":"会話","color":"青","icon":"セピア"}),"draw")
-                  }
-                  Some("draw")=>{
-                      assert_eq!(last["output"][1]["type"],"input_image","{last}");
-                      json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"会話を引用しました"}]})
-                  }
-                  _=>panic!()
-              };
-              Json(json!({"status":"completed","output":[output]}))
-          }))
+          .route("/v1/responses",post(respond))
           .route("/embed/avatars/0.png",get(async || include_bytes!("../../../web/nelfie.png").as_slice()))
           .route("/v1/operations",get(async ||Json(json!({
               "official.typst.render":{"description":"png","media":"image/png","filename":"document.png"},
@@ -1741,6 +1801,25 @@ mod quote {
         let doc = nelfie_document::Document::decode(&receive.try_recv()?).unwrap();
         assert_eq!(read(&doc)["style"]["font"], "Klee One");
         drop(files);
+        let stored = || -> Result<Vec<Value>> {
+            Ok(serde_json::from_str(
+                app.guild(42)?.plugins["quote"]
+                    .saved
+                    .records
+                    .channel(10)
+                    .unwrap(),
+            )?)
+        };
+        let first = stored()?;
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            first[0]["posts"][0],
+            json!({
+                "message_id":"77","author_id":"100","display":"そら","username":"sora",
+                "content":"#panic(123)\n雨のち晴れ [ads] [定義]"
+            })
+        );
+        assert!(first[0]["quoted_at"].as_u64().unwrap() > 0);
 
         // Chat may use the guide and renderer without permission to read posts
         // separately, or to invoke Typst itself.
@@ -1751,7 +1830,13 @@ mod quote {
                 "quote/card@5.render" | "typst-skill/guide@1.read"
             )
         });
-        app.change(42, &app.view(42)?.revision, "chat", Change::Apis(grants))?;
+        let history_grant = grants["quote/card@5.render"].clone();
+        app.change(
+            42,
+            &app.view(42)?.revision,
+            "chat",
+            Change::Apis(grants.clone()),
+        )?;
         let commands = app.discord_commands(42);
         let chat = commands.iter().find(|(cmd, _)| cmd.name == "chat").unwrap();
         let origin = Origin::Discord {
@@ -1773,6 +1858,8 @@ mod quote {
         else {
             panic!()
         };
+        let doc = nelfie_document::Document::decode(&receive.try_recv()?).unwrap();
+        assert_eq!(read(&doc)["style"]["message_ids"], json!(["80"]));
         let doc = nelfie_document::Document::decode(&receive.try_recv()?).unwrap();
         assert_eq!(doc.files.len(), 4);
         let data = read(&doc);
@@ -1864,6 +1951,101 @@ mod quote {
                 assert_eq!(data["style"]["font"], "Klee One");
             }
         }
+        // Neither discarded previews nor later redraws are new quotes.
+        let quotes = stored()?;
+        assert_eq!(quotes.len(), 2);
+        assert_eq!(quotes[1], first[0]);
+        assert_eq!(quotes[0]["posts"].as_array().unwrap().len(), 3);
+
+        let source = &commands
+            .iter()
+            .find(|(cmd, _)| cmd.name == "quote-history")
+            .unwrap()
+            .1;
+        let list = |channel| {
+            app.run(
+                42,
+                super::command(2, channel, source),
+                "quote-history list",
+                Default::default(),
+            )
+        };
+        let Reply::Embed { embed, .. } = list(11).await? else {
+            panic!()
+        };
+        assert!(embed.fields.is_empty());
+        let Reply::Embed { embed, .. } = list(10).await? else {
+            panic!()
+        };
+        assert_eq!(embed.fields[1].value, "青空");
+        let Reply::Embed { embed, .. } = app
+            .run(
+                42,
+                super::command(2, 10, source),
+                "quote-history list",
+                [
+                    ("author".into(), "101".into()),
+                    ("keyword".into(), "晴れ".into()),
+                ]
+                .into(),
+            )
+            .await?
+        else {
+            panic!()
+        };
+        assert!(
+            embed.fields.is_empty(),
+            "Both filters must match the same post"
+        );
+
+        // A separate grant permits a later turn to search without a Discord HTTP client.
+        grants.insert("quote/history@1.list".into(), history_grant);
+        app.change(42, &app.view(42)?.revision, "chat", Change::Apis(grants))?;
+        let answer = app
+            .mention(
+                42,
+                10,
+                2,
+                "引用履歴を検索して".into(),
+                std::future::pending(),
+            )
+            .await?;
+        assert!(matches!(answer,Some(Reply::Text(text)) if text=="青空を見つけました"));
+
+        let clear = |user| {
+            app.run(
+                42,
+                super::command(user, 10, source),
+                "quote-history clear",
+                [("confirm".into(), "true".into())].into(),
+            )
+        };
+        assert!(clear(2).await.is_err());
+        assert_eq!(stored()?, quotes);
+        clear(1).await?;
+        assert!(
+            app.guild(42)?.plugins["quote"]
+                .saved
+                .records
+                .channel(10)
+                .is_none()
+        );
+
+        // A full log of long messages must remain searchable under the guest fuel
+        // budget. Chat's first page must not cut off the third conversation.
+        let mut long = first[0].clone();
+        long["posts"][0]["content"] = json!(format!("{}星", "🌟".repeat(799)));
+        {
+            let mut guild = app.guild(42)?;
+            let records = &mut guild.plugins.get_mut("quote").unwrap().saved.records;
+            let mut data = serde_json::to_value(&*records)?;
+            data["channels"]["10"] = json!(serde_json::to_string(&vec![long; 100])?);
+            *records = serde_json::from_value(data)?;
+        }
+        let answer = app
+            .mention(42, 10, 2, "満杯の履歴を検索".into(), std::future::pending())
+            .await?;
+        assert!(matches!(answer,Some(Reply::Text(text)) if text=="100件あります"));
         Ok(())
     }
 }

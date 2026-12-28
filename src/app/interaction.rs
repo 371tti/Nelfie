@@ -459,8 +459,7 @@ impl App {
             let previous = plugin.saved.pending.remove(&token).context(expired())?;
             let replacement = if let Some(next) = file.redraw.take() {
                 ensure!(
-                    next.provider == plugin.package.manifest.id
-                        && next.digest == plugin.saved.digest,
+                    next.provider == plugin.package.manifest.id && next.revision == plugin.revision,
                     "画像の提供元が変更されました"
                 );
                 Some(plugin.issue_redraw(user, channel, &mut file, *next, Some(deadline))?)
