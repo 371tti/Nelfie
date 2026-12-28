@@ -114,6 +114,9 @@ impl Installed {
             Availability::LevelExceeded => {
                 anyhow::bail!("Bot の権限上限 L{} を超えています", host.max_level)
             }
+            Availability::ResourceExceeded => {
+                anyhow::bail!("プラグインの計算量または保存容量が Bot の許容上限を超えています")
+            }
             Availability::Unsupported => anyhow::bail!("必要な公式 API がホストにありません"),
             Availability::OfficialOnly => anyhow::bail!("公式ホスト限定の操作を含んでいます"),
             Availability::Rejected => anyhow::bail!("このバージョンは審査で却下されました"),
@@ -249,6 +252,8 @@ impl Guild {
 #[derive(Serialize)]
 pub struct PluginView {
     pub permissions: policy::Permissions,
+    pub budget: crate::resources::Budget,
+    pub storage_bytes: u64,
     pub api_grants: Values,
     pub available_apis: Vec<String>,
     pub providers: Values,
@@ -398,7 +403,7 @@ impl App {
             "権限上限は 0〜3 で指定してください"
         );
         Ok(Self(Arc::new(Core {
-            runtime: Runtime::new()?,
+            runtime: Runtime::with_limits(host.resources)?,
             host,
             slots: Semaphore::new(16),
             external: Semaphore::new(6),
@@ -558,6 +563,8 @@ impl App {
                 }
             }
             plugins.push(PluginView {
+                budget: self.budget(&listing.manifest),
+                storage_bytes: plugin.saved.storage_bytes(),
                 permissions: policy::permissions(&listing.manifest),
                 api_grants: plugin.saved.api_grants.clone(),
                 available_apis: guild
@@ -591,6 +598,10 @@ impl App {
             .flat_map(|host| &host.api.operations)
             .map(|(id, op)| (id.clone(), op.description.clone()))
             .collect()
+    }
+
+    pub(crate) fn budget(&self, manifest: &crate::runtime::Manifest) -> crate::resources::Budget {
+        self.0.host.resources.budget(manifest)
     }
 
     pub fn availability(&self, source: Option<&Source>, listing: &Listing) -> Availability {
@@ -1044,7 +1055,7 @@ impl App {
         let run = self
             .0
             .runtime
-            .invoke(&call.package.component, &call.command, input, access);
+            .invoke(&call.package, &call.command, input, access);
         let output = tokio::select! {
             biased;
             _ = call.changed.changed() => anyhow::bail!("実行中にプラグインが変更されました"),

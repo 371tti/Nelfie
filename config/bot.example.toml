@@ -29,3 +29,9 @@ max_permission_level = 3 # Maximum plugin permission level, from 0 to 3.
 # Keep credentials in the process environment, never in this file.
 # OAuth: DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, DISCORD_REDIRECT_URI
 # Official API access: NELFIE_OFFICIAL_TOKEN
+
+# Maximum requests accepted from one plugin. Restart after editing.
+# A lower limit disables plugins that explicitly request more, keeping their data.
+[resources]
+max_fuel = 250_000_000  # Wasmtime fuel per invocation, independent of wall time.
+max_storage_kib = 32768 # Shared by preferences and personal/channel records per guild and plugin.

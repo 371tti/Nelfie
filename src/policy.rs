@@ -54,6 +54,7 @@ pub fn builtin(id: &str) -> bool {
 pub enum Availability {
     Available,
     LevelExceeded,
+    ResourceExceeded,
     OfficialOnly,
     PendingReview,
     Rejected,
@@ -65,6 +66,7 @@ pub const MAX_LEVEL: u8 = 3;
 pub struct HostPolicy {
     pub official: Option<OfficialHost>,
     pub max_level: u8,
+    pub resources: crate::resources::Limits,
 }
 
 impl Default for HostPolicy {
@@ -72,6 +74,7 @@ impl Default for HostPolicy {
         Self {
             official: None,
             max_level: MAX_LEVEL,
+            resources: Default::default(),
         }
     }
 }
@@ -197,6 +200,9 @@ pub fn availability(
     let level = permissions(manifest).level;
     if level > policy.max_level {
         return Availability::LevelExceeded;
+    }
+    if policy.resources.budget(manifest).exceeded() {
+        return Availability::ResourceExceeded;
     }
     let decision = policy
         .official

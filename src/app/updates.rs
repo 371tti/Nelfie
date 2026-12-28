@@ -13,6 +13,7 @@ pub(crate) const MAX_UPDATES: usize = 8;
 
 #[derive(Serialize)]
 pub(crate) struct Planned {
+    budget: crate::resources::Budget,
     #[serde(flatten)]
     offer: Offer,
     permissions: policy::Permissions,
@@ -215,6 +216,7 @@ impl App {
                 let mut subscriptions = old.records.mentions.clone();
                 subscriptions.retain(|_, name| can_subscribe(m, name));
                 Planned {
+                    budget: self.budget(m),
                     offer: offer.clone(),
                     providers,
                     aliases,

@@ -32,6 +32,8 @@ struct Settings {
     registry: Option<String>,
     allow_local: bool,
     max_permission_level: u8,
+    #[serde(default)]
+    resources: nelfie::resources::Limits,
     official_api: Option<String>,
     approvals: Option<PathBuf>,
     discord: DiscordMode,
@@ -150,6 +152,7 @@ async fn main() -> Result<()> {
     let host = nelfie::policy::HostPolicy {
         official,
         max_level: max_permission_level,
+        resources: settings.resources,
     };
     let app = match guilds {
         Guilds::All => {

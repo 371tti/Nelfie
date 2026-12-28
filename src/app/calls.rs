@@ -56,7 +56,7 @@ pub struct Access {
     progress: AtomicU8,
     context_read: std::sync::atomic::AtomicBool,
     previews: AtomicU8,
-    completing: bool,
+    pub(crate) completing: bool,
     optional_left: AtomicU8,
     budget: Arc<AtomicU8>,
 }

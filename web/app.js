@@ -595,7 +595,40 @@ function affectedPlugins(id) {
   return [...affected]
 }
 
+function resourceDetails(plugin) {
+  const {fuel, automatic, storage_kib, max_fuel, max_storage_kib} = plugin.budget
+  const number = n => n.toLocaleString('ja-JP')
+  const size = n => n >= 1024 && n % 1024 === 0 ? number(n / 1024) + ' MiB' : number(n) + ' KiB'
+  const row = (label, value) => el('div', 'layout-cluster x-between gap-half', el('strong', '', label), el('span', '', value))
+  const body = el('div', 'layout-stack gap-half',
+    row('計算量' + (automatic ? '（自動）' : '（指定）'), number(fuel) + ' Fuel まで'),
+    el('small', '', 'Wasm の実行 1 回あたり。Bot の上限は ' + number(max_fuel) + ' Fuel です。'))
+  if (storage_kib) {
+    const used = plugin.storage_bytes
+    body.append(row('保存容量', used === undefined ? size(storage_kib) : size(Math.ceil(used / 1024)) + ' / ' + size(storage_kib)))
+    if (used !== undefined) {
+      const usage = el('meter', '')
+      usage.setAttribute('aria-label', '保存容量の使用率')
+      usage.max = storage_kib * 1024
+      usage.value = used
+      body.append(usage)
+      if (used > usage.max) body.append(el('small', '', '上限を超えているため、保存量を増やせません。既存データは保持されています。'))
+    }
+    body.append(el('small', '', 'このサーバーの個人設定・個人記録・チャンネル記録で共有します。Bot の上限は ' + size(max_storage_kib) + ' です。'))
+  }
+  const details = el('details', '', el('summary', '', '計算量と保存容量'), body)
+  details.open = plugin.availability === 'resource_exceeded' || plugin.storage_bytes > storage_kib * 1024
+  return details
+}
+
 function availability(plugin) {
+  if (plugin.availability === 'resource_exceeded') {
+    const {fuel, max_fuel, storage_kib, max_storage_kib} = plugin.budget
+    const limits = []
+    if (fuel > max_fuel) limits.push('計算量')
+    if (storage_kib > max_storage_kib) limits.push('保存容量')
+    return 'Bot の' + limits.join('・') + 'の上限を超過'
+  }
   if (plugin.availability === 'level_exceeded') return 'Bot の権限上限 L' + maxPermissionLevel + ' を超過'
   if (plugin.availability === 'official_only') return '公式ホスト限定'
   if (plugin.availability === 'unsupported') return '必要な API が未設定'
@@ -766,6 +799,7 @@ function manage(plugin) {
       : '提供元が利用可能です。スイッチで再度有効化してください。'
     page.append(el('p', 'ui-alert ui-state--warning', reason + help))
   }
+  page.append(resourceDetails(plugin))
   if (plugin.requires?.length) page.append(dependencies(plugin))
   if (grants.includes('api.optional')) page.append(optionalApis(plugin))
   if (plugin.provides?.length) {
@@ -890,6 +924,7 @@ async function checkUpdates(plugin, digest) {
         el('div', 'layout-cluster x-between', el('h3', '', id), reviewBadge(next)),
         el('div', 'layout-cluster gap-half', el('small', '', 'v' + old.version + ' →'), el('strong', '', 'v' + version), el('small', '', '公開者　' + publisher)),
         el('p', '', next.publication.description))
+      section.append(resourceDetails(next))
       body.append(section)
       for (const [api, provider] of Object.entries(providers)) {
         const target = graph.find(p => p.id === provider)
@@ -943,7 +978,7 @@ function review(plugin, file, manual = false) {
     info.append(el('small', '', '導入中のバージョン　' + previous.version))
     distribution.append(el('strong', '', '導入中のパッケージ'), el('p', '', sourceLabel(previous)))
   }
-  const extra = el('div', 'ui-accordion', distribution)
+  const extra = el('div', 'ui-accordion', distribution, resourceDetails(plugin))
   if (plugin.fields.length) {
     const fields = el('div', 'layout-stack field-list')
     for (const field of plugin.fields) {
@@ -1487,19 +1522,23 @@ function render() {
   const matches = plugin => [plugin.id, plugin.description, plugin.publisher, plugin.publication?.description, plugin.publication?.author.name, ...plugin.commands.map(c => '/' + c.name), ...(plugin.provides ?? []).flatMap(op => [op.name, op.implements ?? ''])]
     .some(value => value?.toLowerCase().includes(query))
   const all = registryPage ? packages : installed
-  const items = all.filter(plugin => {
-    if (registryPage && !listed(plugin)) return false
+  const byId = new Map(installed.map(plugin => [plugin.id, plugin]))
+  const matchesFilters = plugin => {
     if (!matches(plugin)) return false
     if (apiFilter.value && !providedApis(plugin).includes(apiFilter.value)) return false
     if (!filter.value) return true
     if (!registryPage) return plugin.enabled === (filter.value === 'enabled')
-    return (filter.value === 'installed') === installed.some(p => p.digest === plugin.digest)
-  })
+    const current = byId.get(plugin.id)
+    return filter.value === 'new' ? !current : current?.digest === plugin.digest
+  }
+  const items = all.filter(plugin => (!registryPage || listed(plugin)) && matchesFilters(plugin))
   if (registryPage) {
     const groups = new Map()
     for (const plugin of items) {
       if (!groups.has(plugin.id)) groups.set(plugin.id, [])
-      groups.get(plugin.id).push(plugin)
+      // Registry order is newest first. The All view keeps the full version picker.
+      const versions = groups.get(plugin.id)
+      if (filter.value !== 'new' || !versions.length) versions.push(plugin)
     }
     $('#result-count').textContent = groups.size + ' 件'
     $('#review-note').textContent = $('#pending').checked ? '未審査のバージョンも表示しています。' : '審査済みのバージョンのみ表示しています。'
@@ -1512,7 +1551,7 @@ function render() {
   const empty = $('#empty')
   empty.hidden = items.length > 0
   if (items.length) return
-  if (registryPage && !$('#pending').checked && all.some(p => p.stats.review === 'pending' && matches(p) && (!apiFilter.value || providedApis(p).includes(apiFilter.value)))) {
+  if (registryPage && !$('#pending').checked && all.some(p => p.stats.review === 'pending' && matchesFilters(p))) {
     empty.replaceChildren('審査済みの候補はありません。', button('未審査も表示', () => {
       $('#pending').checked = true
       $('#pending').onchange()

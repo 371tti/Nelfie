@@ -96,6 +96,25 @@ cargo plugin run --package dist/my-hello-0.1.0.zip /hello say name:そら
 
 `@secret` の初期値は空文字にします。Core が保持する Secret はゲストの `ctx.setting()` に渡りません。外部への送信、チャンネル保存、VC などは [権限](permissions.md) が必要です。CLI の `run` ではホストに接続する処理を確認できないので、必要な提供元を導入したテスト Guild を使ってください。[実行上限とファイルの扱い](plugin-resources.md)も参照してください。
 
+### 計算量と保存容量を指定する
+
+通常は引数なしの `#[nelfie_sdk::plugin]` で十分です。必要な項目だけ指定できます。次の例では 1 回の実行に 8,000 万 Fuel、Guild ごとに 16 MiB を要求します。
+
+```rust
+#[nelfie_sdk::plugin(fuel = 80_000_000, storage_kib = 16_384)]
+mod commands {
+    use nelfie_sdk::Context;
+
+    /// このチャンネルの記録サイズを表示します。
+    #[command(uses = "storage.channel")]
+    fn usage(ctx: &Context) -> String {
+        format!("{} bytes", ctx.channel.as_deref().unwrap_or_default().len())
+    }
+}
+```
+
+容量の指定と保存権限は別々に宣言します。`storage_kib` には `user.settings`、`storage.personal`、`storage.channel` のいずれかが必要です。Bot の上限を超えた要求は導入できません。[自動計算の方法と保存の単位](plugin-resources.md#計算量と保存容量)も参照してください。
+
 ### 引数と補完
 
 同じモジュールの複数の関数に `#[command]` を付けられます。引数には `String`、`i64`、`f64`、`bool` とそれぞれの `Option<T>` を使えます。Discord の選択欄は SDK の `UserId`、`RoleId`、`ChannelId`、`MentionableId`、`AttachmentId` で宣言します。プラグインには選択された ID が渡ります。通常の戻り値は `String` または `Result<String, String>` です。

@@ -136,7 +136,7 @@ async fn main() -> Result<()> {
                 ms: initial_response_ms,
                 ..Default::default()
             };
-            let output = rt.invoke(&plugin.component, cmd, input, None).await?;
+            let output = rt.invoke(&plugin, cmd, input, None).await?;
             let output = match output {
                 nelfie::runtime::Output::SaveChannel(_, reply, _) => *reply,
                 other => other,
@@ -156,6 +156,9 @@ async fn main() -> Result<()> {
         Operation::Inspect { package } => {
             let plugin = Package::load(&Runtime::new()?, &fs::read(package)?)?;
             let mut listing = serde_json::to_value(plugin.listing())?;
+            listing["budget"] = serde_json::to_value(
+                nelfie::resources::Limits::default().budget(&plugin.manifest),
+            )?;
             listing["permissions"] =
                 serde_json::to_value(nelfie::policy::permissions(&plugin.manifest))?;
             println!("{}", serde_json::to_string_pretty(&listing)?);

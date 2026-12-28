@@ -4,6 +4,19 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+impl super::Saved {
+    // Charge the actual UTF-8 payload, not JSON escaping, control metadata or secret settings.
+    pub(super) fn storage_bytes(&self) -> u64 {
+        self.records
+            .personal
+            .values()
+            .chain(self.records.channels.values())
+            .chain(self.preferences.values())
+            .map(|value| value.len() as u64)
+            .sum()
+    }
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Records {
     personal: BTreeMap<String, String>,
@@ -41,13 +54,18 @@ impl Records {
         // A different package must explicitly re-subscribe to incoming messages.
     }
 
-    fn write<K: Ord>(map: &mut BTreeMap<K, String>, key: K, value: String) -> Result<()> {
+    fn write<K: Ord>(
+        map: &mut BTreeMap<K, String>,
+        key: K,
+        value: String,
+        limit: usize,
+    ) -> Result<()> {
         if value.is_empty() {
             map.remove(&key);
         } else {
             ensure!(
-                map.len() < 512 || map.contains_key(&key),
-                UserError("保存件数の上限です。".into())
+                map.len() < limit || map.contains_key(&key),
+                UserError(format!("保存件数の上限（{limit} 件）に達しました。"))
             );
             map.insert(key, value);
         }
@@ -201,6 +219,17 @@ impl App {
             output = snapshot
                 .unwrap()
                 .apply(&mut plugin.saved, &call.command.name, output)?;
+            // The reply and a staged profile change are one transaction. A host may
+            // have reduced its limit since the data was last saved. Allow cleanup.
+            let budget = self.budget(&call.package.manifest);
+            let used = plugin.saved.storage_bytes();
+            ensure!(
+                used <= budget.storage_bytes() || used <= state.plugins[id].saved.storage_bytes(),
+                UserError(format!(
+                    "このサーバーでの {id} の保存容量（{} KiB）を超えるため、変更を保存できませんでした。",
+                    budget.storage_kib
+                ))
+            );
         }
         let controls = plugin.issue_buttons(actor, call.channel, buttons)?;
         next.commit(&self.0.storage, guild)?;
@@ -298,16 +327,16 @@ impl Snapshot {
         let (reply, preference) = match output {
             Output::Preference(value, text) => (Output::Text(text, vec![]), Some(value)),
             Output::SavePersonal(value, reply, preference) => {
-                Records::write(&mut data.personal, self.personal.unwrap().0, value)?;
+                Records::write(&mut data.personal, self.personal.unwrap().0, value, 4096)?;
                 (*reply, preference)
             }
             Output::SaveChannel(value, reply, preference) => {
-                Records::write(&mut data.channels, channel, value)?;
+                Records::write(&mut data.channels, channel, value, 4096)?;
                 (*reply, preference)
             }
             Output::Watch(enabled, text) => {
                 if enabled {
-                    Records::write(&mut data.watches, channel, command.to_owned())?;
+                    Records::write(&mut data.watches, channel, command.to_owned(), 512)?;
                 } else {
                     data.watches.remove(&channel);
                     data.last_reply.remove(&channel);
@@ -320,7 +349,7 @@ impl Snapshot {
                     UserError("メンションの設定は Discord で行ってください。".into())
                 );
                 if enabled {
-                    Records::write(&mut data.mentions, channel, command.to_owned())?;
+                    Records::write(&mut data.mentions, channel, command.to_owned(), 512)?;
                 } else {
                     data.mentions.remove(&channel);
                 }
@@ -332,15 +361,7 @@ impl Snapshot {
             let (user, _) = self.preference.context(UserError(
                 "個人設定の変更は Discord で実行してください。".into(),
             ))?;
-            if value.is_empty() {
-                saved.preferences.remove(&user);
-            } else {
-                ensure!(
-                    saved.preferences.len() < 10000 || saved.preferences.contains_key(&user),
-                    "個人設定の上限です"
-                );
-                saved.preferences.insert(user, value);
-            }
+            Records::write(&mut saved.preferences, user, value, 10000)?;
         }
         Ok(reply)
     }

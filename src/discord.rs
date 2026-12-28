@@ -336,6 +336,9 @@ async fn respond(
                 .await
             {
                 Ok(reply) => reply,
+                Err(ref error) if let Some(reason) = error.downcast_ref::<UserError>() => {
+                    failure(reason.to_string())
+                }
                 Err(error) => failure(
                     match error.downcast_ref::<crate::app::InteractionDenied>() {
                         Some(reason) => reason.to_string(),

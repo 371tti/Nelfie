@@ -31,8 +31,7 @@ async fn sdk_to_runtime() -> Result<()> {
             ms: Some(34),
             ..Default::default()
         };
-        let nelfie::runtime::Output::Text(response, _) =
-            rt.invoke(&pkg.component, cmd, input, None).await?
+        let nelfie::runtime::Output::Text(response, _) = rt.invoke(&pkg, cmd, input, None).await?
         else {
             panic!("unexpected privileged action")
         };

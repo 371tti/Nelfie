@@ -142,6 +142,7 @@ async fn guild(State(w): State<Web>, Path(id): Path<u64>) -> Api<Json<GuildView>
 }
 #[derive(Serialize)]
 struct CatalogItem<T> {
+    budget: crate::resources::Budget,
     #[serde(flatten)]
     package: T,
     availability: Availability,
@@ -172,6 +173,7 @@ async fn catalog(w: &Web, user: &Identity) -> Result<Vec<CatalogItem<Offer>>> {
                 offer.stats.review = Review::Approved;
             }
             CatalogItem {
+                budget: w.app.budget(&offer.listing.manifest),
                 availability: if offer.stats.review == Review::Rejected {
                     Availability::Rejected
                 } else {
@@ -383,6 +385,7 @@ async fn inspect(State(w): State<Web>, bytes: Bytes) -> Api<Json<CatalogItem<Lis
         .compile(move |app| Ok(app.inspect(&bytes)?.listing()))
         .await?;
     Ok(Json(CatalogItem {
+        budget: w.app.budget(&listing.manifest),
         availability: w.app.availability(None, &listing),
         permissions: policy::permissions(&listing.manifest),
         package: listing,

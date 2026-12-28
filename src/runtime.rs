@@ -8,6 +8,7 @@ use wasmtime::{
 };
 
 use crate::app::Access;
+use crate::resources::{BASE_FUEL, Limits, MAX_PREFERENCE, MAX_RECORD, Request};
 use crate::services::{Attachment, Data, Playback, UserError};
 use wasmtime::component::{Resource, ResourceTable};
 
@@ -25,6 +26,8 @@ use twilight_util::builder::embed::{EmbedBuilder, EmbedFieldBuilder};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    #[serde(default, skip_serializing_if = "Request::is_empty")]
+    pub resources: Request,
     #[serde(default)]
     pub requires: Vec<Requirement>,
     #[serde(default)]
@@ -99,6 +102,10 @@ impl Manifest {
             "コマンドか API を1件以上宣言してください"
         );
         self.validate_apis()?;
+        ensure!(
+            self.resources.storage_kib.is_none() || self.uses_storage(),
+            "保存容量の指定には保存領域の権限が必要です"
+        );
         let mut names = HashSet::new();
         for cmd in &self.commands {
             ensure!(
@@ -305,8 +312,6 @@ impl Host {
     }
 }
 
-const MAX_PREFERENCE: usize = 4096;
-
 impl services::Host for Host {
     fn image_ref(&mut self, file: Resource<File>) -> Result<Option<String>, String> {
         let File::Attachment(image) = self.files.get(&file).map_err(|_| "添付がありません")?
@@ -337,7 +342,9 @@ impl services::Host for Host {
             return Err("個人設定の利用が許可されていません。".into());
         }
         if value.len() > MAX_PREFERENCE || self.preference.is_some() {
-            return Err("個人設定は 4 KiB 以内で 1 回だけ保存できます。".into());
+            let message = "個人設定は 16 KiB 以内で 1 回だけ保存できます。";
+            self.failure = Some(UserError(message.into()));
+            return Err(message.into());
         }
         self.preference = Some(value);
         Ok(())
@@ -512,18 +519,39 @@ impl wasi::random::random::Host for Host {
 }
 
 #[derive(Clone)]
-pub struct Runtime(Engine);
+pub struct Runtime(Engine, Limits);
 
-const BASE_FUEL: u64 = 10_000_000;
+fn check_record(data: &str) -> Result<()> {
+    ensure!(
+        data.len() <= MAX_RECORD,
+        UserError("保存データは 1 件 128 KiB までです。".into())
+    );
+    Ok(())
+}
+
+fn execution_error(error: wasmtime::Error) -> anyhow::Error {
+    if matches!(
+        error.downcast_ref::<wasmtime::Trap>(),
+        Some(wasmtime::Trap::OutOfFuel)
+    ) {
+        UserError("プラグインの計算量が上限に達しました。".into()).into()
+    } else {
+        error.into()
+    }
+}
 
 impl Runtime {
     pub fn new() -> Result<Self> {
+        Self::with_limits(Limits::default())
+    }
+
+    pub(crate) fn with_limits(limits: Limits) -> Result<Self> {
         let mut config = Config::new();
         config
             .consume_fuel(true)
             .wasm_component_model(true)
             .wasm_multi_memory(false);
-        Ok(Self(Engine::new(&config)?))
+        Ok(Self(Engine::new(&config)?, limits))
     }
 
     async fn instance(&self, component: &Component, fuel: u64) -> Result<(Store<Host>, Plugin)> {
@@ -559,7 +587,9 @@ impl Runtime {
         store.fuel_async_yield_interval(Some(100_000))?;
         let mut linker = Linker::new(&self.0);
         Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |host| host)?;
-        let guest = Plugin::instantiate_async(&mut store, component, &linker).await?;
+        let guest = Plugin::instantiate_async(&mut store, component, &linker)
+            .await
+            .map_err(execution_error)?;
         Ok((store, guest))
     }
 
@@ -584,7 +614,10 @@ impl Runtime {
         settings: BTreeMap<String, String>,
         access: Access,
     ) -> Result<Data> {
-        let (mut store, guest) = self.instance(&package.component, BASE_FUEL).await?;
+        let budget = self.1.budget(&package.manifest);
+        ensure!(!budget.exceeded(), "Bot のリソース上限を超えています");
+        let fuel = budget.execution_fuel(access.completing, 0, input.len());
+        let (mut store, guest) = self.instance(&package.component, fuel).await?;
         store.data_mut().allowed = op.uses.clone();
         store.data_mut().access = Some(access);
         let output = guest
@@ -594,7 +627,8 @@ impl Runtime {
                 input,
                 &settings.into_iter().collect::<Vec<_>>(),
             )
-            .await?
+            .await
+            .map_err(execution_error)?
             .map_err(|message| guest_error(store.data_mut(), message))?;
         match (op.output, output) {
             (Kind::Json, services::Output::Json(value)) => {
@@ -618,7 +652,7 @@ impl Runtime {
 
     pub async fn invoke(
         &self,
-        component: &Component,
+        package: &crate::package::Package,
         command: &Command,
         input: Input,
         access: Option<Access>,
@@ -652,20 +686,22 @@ impl Runtime {
             can_manage: input.can_manage,
             mentions_enabled: input.mentions_enabled,
         };
-        // Scale parsing work with user input only, never plugin storage, settings or API data.
-        let fuel = if focused.is_some() {
-            BASE_FUEL
-        } else {
-            let chars = request
-                .message
-                .iter()
-                .chain(request.arguments.iter().map(|(_, v)| v))
-                .flat_map(|s| s.chars())
-                .take(4000)
-                .count();
-            BASE_FUEL.max(25_000 * chars as u64)
-        };
-        let (mut store, guest) = self.instance(component, fuel).await?;
+        let budget = self.1.budget(&package.manifest);
+        ensure!(!budget.exceeded(), "Bot のリソース上限を超えています");
+        let chars = request
+            .message
+            .iter()
+            .chain(request.arguments.iter().map(|(_, v)| v))
+            .flat_map(|s| s.chars())
+            .take(4000)
+            .count();
+        let loaded = [&request.personal, &request.channel, &request.preference]
+            .into_iter()
+            .flatten()
+            .map(String::len)
+            .sum();
+        let fuel = budget.execution_fuel(focused.is_some(), chars as u64, loaded);
+        let (mut store, guest) = self.instance(&package.component, fuel).await?;
         let host = store.data_mut();
         host.actor = input.actor;
         host.watching = input.watching;
@@ -676,7 +712,8 @@ impl Runtime {
         if let Some(arg) = focused {
             let choices = guest
                 .call_complete(&mut store, &request, &arg.name)
-                .await?
+                .await
+                .map_err(execution_error)?
                 .map_err(anyhow::Error::msg)?;
             ensure!(choices.len() <= 25, "補完候補は25件までです");
             for (name, value) in &choices {
@@ -690,7 +727,8 @@ impl Runtime {
         }
         let output = guest
             .call_handle(&mut store, &request)
-            .await?
+            .await
+            .map_err(execution_error)?
             .map_err(|message| guest_error(store.data_mut(), message))?;
         let host = store.data_mut();
         let allowed = |op: &str| command.uses.iter().any(|id| id == op);
@@ -738,8 +776,9 @@ impl Runtime {
             let (text, record) = match output {
                 CommandResponse::Text(text) => (text, None),
                 CommandResponse::SaveChannel((data, SavedReply::Text(text)))
-                    if allowed(crate::policy::CHANNEL) && data.len() <= 32768 =>
+                    if allowed(crate::policy::CHANNEL) =>
                 {
+                    check_record(&data)?;
                     (text, Some(data))
                 }
                 _ => anyhow::bail!("埋め込みの応答形式または保存データが不正です"),
@@ -755,10 +794,8 @@ impl Runtime {
             });
         }
         let mut saved_reply = |value: &str, reply: SavedReply| -> Result<Box<Output>> {
-            ensure!(
-                value.len() <= 32768 && host.buttons.is_empty(),
-                "保存データまたは応答が不正です"
-            );
+            check_record(value)?;
+            ensure!(host.buttons.is_empty(), "保存時の応答が不正です");
             Ok(Box::new(match reply {
                 SavedReply::Text(text) if valid_text(&text) => Output::Text(text, vec![]),
                 SavedReply::Attachments(files) if (1..=8).contains(&files.len()) => {
@@ -780,9 +817,10 @@ impl Runtime {
         match output {
             CommandResponse::Preference((value, text)) if allowed(crate::policy::SETTINGS) => {
                 ensure!(
-                    value.len() <= MAX_PREFERENCE && valid_text(&text),
-                    "個人設定または応答が不正です"
+                    value.len() <= MAX_PREFERENCE,
+                    UserError("個人設定は 16 KiB までです。".into())
                 );
+                ensure!(valid_text(&text), "応答が不正です");
                 Ok(Output::Preference(value, text))
             }
             CommandResponse::SavePersonal((value, reply)) if allowed(crate::policy::PERSONAL) => {
@@ -841,6 +879,7 @@ mod tests {
     fn rejects_unregistrable_command_trees() {
         let validate = |paths: Vec<&str>| {
             Manifest {
+                resources: Request::default(),
                 actions: vec![],
                 requires: vec![],
                 provides: vec![],
@@ -916,6 +955,7 @@ mod tests {
                 .is_ok()
         );
         let m = Manifest {
+            resources: Request::default(),
             actions: vec![],
             requires: vec![],
             provides: vec![],

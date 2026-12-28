@@ -321,3 +321,105 @@ async fn a_command_api_serves_required_and_discovered_calls_without_ai() -> Resu
     assert!(run(&app, "fixed").await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires the Rust wasm32-unknown-unknown target"]
+async fn resource_requests_follow_the_package_and_record_writes_are_atomic() -> Result<()> {
+    use nelfie::{
+        policy::{Availability, HostPolicy},
+        services::UserError,
+    };
+    let dir = tempfile::tempdir()?;
+    let bytes = build(
+        dir.path(),
+        "metered",
+        r#"
+        #[nelfie_sdk::plugin(fuel = 5_000_000, storage_kib = 64)]
+        mod commands {
+            use nelfie_sdk::{CommandResponse, Context, Embed, SavedReply};
+            /// Store a channel record and a preference in one reply.
+            #[command(uses="storage.channel",uses="user.settings")]
+            fn write(ctx: &Context, #[arg("characters")] size:i64) -> Result<CommandResponse,String> {
+                ctx.stage_preference(&"p".repeat(8192))?;
+                Embed::new("Stored").save_channel("あ".repeat(size as usize))
+            }
+            /// Add a personal record.
+            #[command(uses="storage.personal")]
+            fn personal(#[arg("bytes")] size:i64) -> CommandResponse {
+                CommandResponse::SavePersonal(("x".repeat(size as usize), SavedReply::Text("ok".to_owned())))
+            }
+            /// Intentionally exceed the guest budget.
+            #[command]
+            fn spin() -> String {
+                loop { std::hint::spin_loop() }
+            }
+        }
+    "#,
+    )?;
+    let open = |fuel, storage| {
+        let mut host = HostPolicy::default();
+        host.resources.max_fuel = std::num::NonZeroU32::new(fuel).unwrap();
+        host.resources.max_storage_kib = std::num::NonZeroU32::new(storage).unwrap();
+        App::open(dir.path().join("data"), &[42], false, host)
+    };
+    let grants = &["storage.channel", "storage.personal", "user.settings"];
+    for (fuel, storage) in [(4_999_999, 64), (5_000_000, 63)] {
+        let app = open(fuel, storage)?;
+        assert!(install(&app, &bytes, grants, Values::new()).is_err());
+        assert!(app.view(42)?.plugins.is_empty());
+    }
+    let app = open(5_000_000, 64)?;
+    install(&app, &bytes, grants, Values::new())?;
+    change(&app, "metered", Change::Enable)?;
+    let source = &app.discord_commands(42)[0].1;
+    let exec = |name: &'static str, n: usize| {
+        app.run(
+            42,
+            Origin::Discord {
+                source,
+                user: 5,
+                channel: 10,
+                elapsed: 1,
+                attachment_limit: 0,
+                can_manage: false,
+            },
+            name,
+            link("size", &n.to_string()),
+        )
+    };
+    let used = || app.view(42).unwrap().plugins[0].storage_bytes;
+    exec("personal", 8192).await?;
+    // The channel write fits by itself. A simultaneous preference pushes the
+    // combined UTF-8 payload over quota. Neither part may be committed.
+    let Err(error) = exec("write", 16385).await else {
+        panic!("expected quota error")
+    };
+    assert!(
+        error
+            .downcast_ref::<UserError>()
+            .unwrap()
+            .0
+            .contains("64 KiB")
+    );
+    assert_eq!(used(), 8192);
+    exec("write", 16384).await?;
+    assert_eq!(used(), 65536);
+    exec("write", 16384).await?;
+    exec("personal", 0).await?;
+    assert_eq!(used(), 57344);
+    let err = run(&app, "spin").await.unwrap_err();
+    assert!(
+        err.downcast_ref::<UserError>()
+            .unwrap()
+            .0
+            .contains("計算量")
+    );
+    drop(app);
+    let restricted = open(5_000_000, 63)?;
+    let view = &restricted.view(42)?.plugins[0];
+    assert_eq!(view.availability, Availability::ResourceExceeded);
+    assert!(!view.enabled);
+    assert_eq!(view.storage_bytes, 57344);
+    assert!(change(&restricted, "metered", Change::Enable).is_err());
+    Ok(())
+}

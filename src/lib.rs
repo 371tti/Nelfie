@@ -7,6 +7,7 @@ pub mod official;
 pub mod package;
 pub mod policy;
 pub mod registry;
+pub mod resources;
 pub mod runtime;
 pub mod services;
 pub mod settings;

@@ -8,9 +8,25 @@ use syn::{
 
 #[proc_macro_attribute]
 pub fn plugin(attr: TokenStream, input: TokenStream) -> TokenStream {
-    parse_macro_input!(attr as syn::parse::Nothing);
+    let mut resources = json!({});
+    let parser = syn::meta::parser(|meta| {
+        let key = meta.path.require_ident()?.to_string();
+        if !matches!(key.as_str(), "fuel" | "storage_kib") || !resources[&key].is_null() {
+            return Err(meta.error("unknown or duplicate resource request"));
+        }
+        let n = meta
+            .value()?
+            .parse::<syn::LitInt>()?
+            .base10_parse::<u32>()?;
+        if n == 0 {
+            return Err(meta.error("resource requests must be positive"));
+        }
+        resources[key] = n.into();
+        Ok(())
+    });
+    parse_macro_input!(attr with parser);
     let module = parse_macro_input!(input as ItemMod);
-    expand(module).unwrap_or_else(|e| e.into_compile_error().into())
+    expand(module, resources).unwrap_or_else(|e| e.into_compile_error().into())
 }
 
 fn schema(literal: LitStr) -> syn::Result<serde_json::Value> {
@@ -66,7 +82,7 @@ fn command_schema(
     )
 }
 
-fn expand(mut module: ItemMod) -> syn::Result<TokenStream> {
+fn expand(mut module: ItemMod, resources: serde_json::Value) -> syn::Result<TokenStream> {
     let package = std::env::var("CARGO_PKG_NAME").unwrap();
     let mut requires = Vec::new();
     while let Some(index) = module
@@ -364,7 +380,7 @@ fn expand(mut module: ItemMod) -> syn::Result<TokenStream> {
             }
         });
     }
-    let manifest = json!({
+    let mut manifest = json!({
         "id": package,
         "version": std::env::var("CARGO_PKG_VERSION").unwrap(),
         "description": std::env::var("CARGO_PKG_DESCRIPTION").unwrap(),
@@ -372,8 +388,11 @@ fn expand(mut module: ItemMod) -> syn::Result<TokenStream> {
         "requires": requires,
         "provides": provides,
         "actions": actions
-    })
-    .to_string();
+    });
+    if !resources.as_object().unwrap().is_empty() {
+        manifest["resources"] = resources;
+    }
+    let manifest = manifest.to_string();
     let manifest = if schemas.is_empty() {
         quote!(#manifest.to_owned())
     } else {
