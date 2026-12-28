@@ -22,6 +22,8 @@
 | 提供元と操作 | 受け渡すもの |
 |---|---|
 | [time-tool/time@1.current-time](../plugins/time-tool/src/lib.rs) | タイムゾーン名の配列から、地域ごとの現在時刻を JSON で返す |
+| [senryu/history@1.list](kotoba.md#chat-から記録を振り返る) | 今のチャンネルの川柳・短歌と発言者 ID を5件ずつ取得。任意で `author_id` と `page` を指定 |
+| [kaibun/history@1.list](kotoba.md#chat-から記録を振り返る) | 同じ条件で回文と発言者 ID を取得 |
 | [dice/random@1.roll](../plugins/dice/src/lib.rs) | 面数から出目を返す |
 | [dice/random@1.roll-many](../plugins/dice/src/lib.rs) | 2〜1,000 面のサイコロを 1〜100 個振り、各出目と合計を返す（Dice 0.2.0 以降） |
 | [typst/document@1.render](../plugins/typst/src/lib.rs) | Typst 原稿から PNG または PDF を返す |

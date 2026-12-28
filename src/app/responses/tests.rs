@@ -898,3 +898,118 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires the Rust wasm32-unknown-unknown target"]
+async fn chat_reads_only_approved_history_in_the_invoking_channel() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+    // Only the model is simulated. The second request exposes the exact tool
+    // output that would cross the network.
+    let (tx, mut outputs) = mpsc::unbounded_channel();
+    let server = Router::new().route(
+        "/v1/responses",
+        post(move |Json(body): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                let last = body["input"].as_array().unwrap().last().unwrap();
+                let reply = |text| {
+                    Json(json!({"status":"completed","output":[{"type":"message",
+                "role":"assistant","content":[{"type":"output_text","text":text}]}]}))
+                };
+                if last["type"] == "function_call_output" {
+                    tx.send(
+                        serde_json::from_str::<Value>(last["output"].as_str().unwrap()).unwrap(),
+                    )
+                    .unwrap();
+                    return reply("checked");
+                }
+                let Some(tools) = body["tools"].as_array() else {
+                    return reply("no tools");
+                };
+                assert_eq!(tools.len(), 1);
+                let name = tools[0]["name"].as_str().unwrap();
+                let args = match last["content"].as_str().unwrap() {
+                    "other channel" => json!({"channel":10}),
+                    "author" => json!({"author_id":"123456789012345678"}),
+                    "older" => json!({"page":2}),
+                    _ => json!({}),
+                };
+                Json(
+                    json!({"status":"completed","output":[{"type":"function_call",
+                "name":name,"arguments":args.to_string(),"call_id":"list"}]}),
+                )
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let mut app = App::open(tmp.path().into(), &[42], false, Default::default())?;
+    Arc::get_mut(&mut app.0).unwrap().responses.endpoint = endpoint.parse()?;
+    app.set_message_content(true);
+    install_chat(&app)?;
+    let change = |id, update| app.change(42, &app.view(42)?.revision, id, update);
+    let mut grants = Values::new();
+    for id in ["kaibun", "senryu"] {
+        let zip = artifact(id)?;
+        grants.insert(format!("{id}/history@1.list"), crate::package::digest(&zip));
+        install(&app, &zip, Values::new())?;
+        change(id, Change::Enable)?;
+        let source = app
+            .discord_commands(42)
+            .into_iter()
+            .find(|(c, _)| c.name == id)
+            .unwrap()
+            .1;
+        app.run(
+            42,
+            command(1, 10, &source),
+            &format!("{id} enable"),
+            Values::new(),
+        )
+        .await?;
+    }
+    for (author, text) in [
+        (123456789012345678, "「しんぶんし」だよ"),
+        (2, "寝る前に動画をひとつもう朝だ"),
+    ]
+    .into_iter()
+    .chain([(2, "トマト"); 5])
+    {
+        for watch in app.watchers(42, 10)? {
+            app.watch_reply(watch, author, text.into()).await?;
+        }
+    }
+    let ask = |user, channel, text: &'static str| {
+        let app = &app;
+        async move { run(app, user, channel, "chat ask", &[("message", text)]).await }
+    };
+    assert_eq!(ask(2, 10, "recent").await?, "no tools");
+    let palindrome = "kaibun/history@1.list";
+    change(
+        "chat",
+        Change::Apis([(palindrome.to_owned(), grants.remove(palindrome).unwrap())].into()),
+    )?;
+    assert_eq!(ask(2, 10, "author").await?, "checked");
+    let result = outputs.try_recv()?;
+    assert_eq!(
+        result["entries"],
+        json!([{"author_id":"123456789012345678","text":"しんぶんし"}])
+    );
+    ask(2, 10, "older").await?;
+    let older = outputs.try_recv()?;
+    assert_eq!(older["total"], 6);
+    assert_eq!(older["entries"], result["entries"]);
+    ask(3, 11, "recent").await?;
+    assert_eq!(outputs.try_recv()?["entries"], json!([]));
+    ask(3, 11, "other channel").await?;
+    assert!(outputs.try_recv()?["error"].is_string());
+    change("chat", Change::Apis(grants))?;
+    run(&app, 1, 10, "chat enable", &[]).await?;
+    app.mention(42, 10, 3, "recent".into(), pending()).await?;
+    assert_eq!(
+        outputs.try_recv()?["entries"],
+        json!([{"author_id":"2","text":"寝る前に\n動画をひとつ\nもう朝だ"}])
+    );
+    Ok(())
+}

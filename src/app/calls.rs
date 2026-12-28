@@ -45,6 +45,7 @@ impl App {
 pub struct Access {
     app: App,
     guild: u64,
+    channel: Option<u64>,
     caller: String,
     actor: Actor,
     revision: String,
@@ -78,6 +79,7 @@ impl Access {
             .then(|| Self {
                 app: app.clone(),
                 guild,
+                channel: call.channel,
                 actor: actor.clone(),
                 caller: call.package.manifest.id.clone(),
                 revision: call.revision.clone(),
@@ -105,6 +107,7 @@ impl Access {
         Self {
             app: self.app.clone(),
             guild: self.guild,
+            channel: self.channel,
             actor: self.actor.clone(),
             caller: target.package.manifest.id.clone(),
             revision: target.revision.clone(),
@@ -234,6 +237,20 @@ impl Access {
             arguments.is_object(),
             "API の入力には JSON オブジェクトが必要です"
         );
+        if operation == policy::CHANNEL {
+            ensure!(
+                !self.completing && arguments == serde_json::json!({}),
+                "記録の読み取り条件が不正です"
+            );
+            // The origin fixes the channel. The nested caller owns the records,
+            // even when a different plugin initiated the request.
+            let channel = self.channel.context(UserError(
+                "チャンネルの記録は Discord からのみ参照できます。".into(),
+            ))?;
+            let state = self.app.guild(self.guild)?;
+            let record = self.current(&state)?.saved.records.channel(channel);
+            return Ok(Data::Json(serde_json::to_string(&record)?));
+        }
         if operation == policy::CONTEXT {
             let scope = self.scope.as_ref().context("会話の情報を利用できません")?;
             ensure!(

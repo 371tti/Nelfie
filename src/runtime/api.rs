@@ -266,6 +266,7 @@ impl Manifest {
                         && (required.contains(id)
                             || crate::services::valid_operation(id)
                             || id == crate::policy::RESPONSES
+                            || id == crate::policy::CHANNEL
                             || (is_command
                                 && (crate::policy::builtin(id)
                                     || id == crate::policy::OPTIONAL_API))),

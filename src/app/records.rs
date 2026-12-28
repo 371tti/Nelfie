@@ -16,6 +16,10 @@ pub(super) struct Records {
 }
 
 impl Records {
+    pub(super) fn channel(&self, id: u64) -> Option<&str> {
+        self.channels.get(&id).map(String::as_str)
+    }
+
     pub(super) fn clear_watches(&mut self) {
         self.watches.clear();
         self.last_reply.clear();

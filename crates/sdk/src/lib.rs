@@ -165,6 +165,7 @@ pub struct Context {
     pub preference: Option<String>,
     /// Scoped to the caller and current channel, or shared by the channel.
     pub personal: Option<String>,
+    /// With storage.channel, providers may read their own current Discord channel record.
     pub channel: Option<String>,
     pub can_manage: bool,
     pub mentions_enabled: bool,
@@ -342,21 +343,23 @@ pub mod dispatch {
         handler: fn(&Context, T) -> Result<super::ApiOutput, String>,
         input: &str,
         settings: Vec<(String, String)>,
+        read_channel: bool,
     ) -> Result<super::ApiOutput, String> {
         let value = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        handler(
-            &Context {
-                initial_response_ms: None,
-                preference: None,
-                message: None,
-                personal: None,
-                channel: None,
-                can_manage: false,
-                mentions_enabled: false,
-                settings,
-            },
-            value,
-        )
+        let mut ctx = Context {
+            initial_response_ms: None,
+            preference: None,
+            message: None,
+            personal: None,
+            channel: None,
+            can_manage: false,
+            mentions_enabled: false,
+            settings,
+        };
+        if read_channel {
+            ctx.channel = ctx.json("storage.channel", &serde_json::json!({}))?;
+        }
+        handler(&ctx, value)
     }
 
     pub fn context(request: CommandRequest) -> Context {

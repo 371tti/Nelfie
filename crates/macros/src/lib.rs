@@ -175,6 +175,7 @@ fn expand(mut module: ItemMod) -> syn::Result<TokenStream> {
                 name = path;
             }
         }
+        let channel = uses.iter().any(|id| id == "storage.channel");
         if provider {
             let typed = parameters.is_none() && result.is_none() && output.is_none();
             let parameters = parameters.unwrap_or_else(|| {
@@ -191,7 +192,7 @@ fn expand(mut module: ItemMod) -> syn::Result<TokenStream> {
                 services.push(quote! {
                     #name => ::nelfie_sdk::dispatch::provide(
                         |ctx, args| ::nelfie_sdk::json_output(&self::#function(ctx, args)?),
-                        &input, settings)
+                        &input, settings, #channel)
                 });
             } else if (output == "json") != result.is_some() {
                 return Err(Error::new_spanned(
@@ -200,7 +201,7 @@ fn expand(mut module: ItemMod) -> syn::Result<TokenStream> {
                 ));
             } else {
                 services.push(quote! {
-                    #name => ::nelfie_sdk::dispatch::provide(self::#function, &input, settings)
+                    #name => ::nelfie_sdk::dispatch::provide(self::#function, &input, settings, #channel)
                 });
             }
             provides.push(json!({
@@ -343,7 +344,7 @@ fn expand(mut module: ItemMod) -> syn::Result<TokenStream> {
                         #(#api_values)*
                         let response = ::nelfie_sdk::dispatch::Response::into_response(self::#function(#(#params),*))?;
                         ::nelfie_sdk::dispatch::api_output(response)
-                    }, &input, settings)
+                    }, &input, settings, #channel)
                 });
             }
             if !uses.is_empty() {

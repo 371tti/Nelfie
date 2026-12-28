@@ -266,25 +266,81 @@ pub fn record(ctx: &Context, text: String, card: Embed) -> Result<Reply, String>
     card.save_channel(serde_json::to_string(&entries).map_err(|e| e.to_string())?)
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryQuery {
+    /// 新しい順に5件ずつ。省略時は1ページ目。
+    #[schemars(range(min = 1, max = 20))]
+    page: Option<usize>,
+    /// 発言者を絞る場合のみ Discord のユーザー ID を数字の文字列で指定。
+    #[schemars(regex(pattern = "^[1-9][0-9]{0,19}$"))]
+    author_id: Option<String>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct HistoryPage {
+    page: usize,
+    pages: usize,
+    total: usize,
+    entries: Vec<Entry>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct Entry {
+    author_id: String,
+    text: String,
+}
+
+pub fn history_page(ctx: &Context, query: HistoryQuery) -> Result<HistoryPage, String> {
+    let mut entries = history(ctx)?;
+    if let Some(author) = query.author_id {
+        entries.retain(|(id, _)| id.to_string() == author);
+    }
+    let page = query.page.unwrap_or(1);
+    let total = entries.len();
+    let entries = entries
+        .into_iter()
+        .skip((page - 1) * PAGE)
+        .take(PAGE)
+        .map(|(id, text)| Entry {
+            author_id: id.to_string(),
+            text,
+        })
+        .collect();
+    Ok(HistoryPage {
+        page,
+        pages: total.div_ceil(PAGE),
+        total,
+        entries,
+    })
+}
+
 pub fn list(ctx: &Context, page: Option<i64>, item: &str, color: u32) -> Result<Embed, String> {
-    let entries = history(ctx)?;
+    let HistoryPage {
+        page,
+        pages,
+        total,
+        entries,
+    } = history_page(
+        ctx,
+        HistoryQuery {
+            page: page.map(|n| n as usize),
+            author_id: None,
+        },
+    )?;
     let title = format!("このチャンネルの{item}集");
-    if entries.is_empty() {
+    if total == 0 {
         return Ok(Embed::new(title).description(format!(
             "まだ{item}がありません。自動検知で見つけた{item}がここに並びます。"
         )));
     }
-    let page = page.unwrap_or(1) as usize;
-    let pages = entries.len().div_ceil(PAGE);
     if page > pages {
         return Ok(Embed::new("ページ番号を確認してください")
             .description(format!("1〜{pages} の範囲で指定してください。")));
     }
     let collection = entries
         .iter()
-        .skip((page - 1) * PAGE)
-        .take(PAGE)
-        .map(|(id, text)| format!("<@{id}>\n「{text}」"))
+        .map(|entry| format!("<@{}>\n「{}」", entry.author_id, entry.text))
         .collect::<Vec<_>>()
         .join("\n\n");
     Ok(Embed::new(format!("{title}　・　{page} / {pages}"))
