@@ -1,7 +1,7 @@
 // Each live session pins the declaring command, installation revision and text channel.
 // Messages are processed in order. No queued text survives a disconnect or an edit.
 use super::{Actor, App, Destination, Input, Invocation, Output, Reply, UserError};
-use crate::discord::voice::{Session, Voice};
+use crate::discord::voice::{Playing, Session, Voice};
 use crate::{discord::notice, runtime::VoiceAction};
 use anyhow::{Context, Result, ensure};
 use std::{collections::HashMap, sync::Mutex};
@@ -206,13 +206,37 @@ impl App {
         tokio::spawn(async move {
             let mut changed = call.changed.clone();
             let stream = async {
-                while let Some((author, text)) = queue.recv().await {
-                    if let Err(e) = app.play_message(guild, &call, &session, author, text).await {
-                        eprintln!(
-                            "Guild {guild} で音声を再生できませんでした: {}",
-                            e.downcast_ref::<UserError>()
-                                .map_or("実行失敗", |v| v.0.as_str())
-                        );
+                let log = |e: anyhow::Error| {
+                    eprintln!(
+                        "Guild {guild} で音声を再生できませんでした: {}",
+                        e.downcast_ref::<UserError>()
+                            .map_or("実行失敗", |v| v.0.as_str())
+                    );
+                };
+                let mut current: Option<Playing> = None;
+                loop {
+                    // Fetch only the next message, after the previous stream
+                    // reached EOF. Wait for its last packet before switching.
+                    let prepare = async {
+                        let (author, text) = queue.recv().await?;
+                        Some(app.message_audio(guild, &call, author, text).await)
+                    };
+                    let finish = async {
+                        if let Some(track) = current.take()
+                            && let Err(e) = track.finish().await
+                        {
+                            log(e);
+                        }
+                    };
+                    let (next, ()) = tokio::join!(prepare, finish);
+                    match next {
+                        None => return,
+                        Some(Ok(None)) => continue,
+                        Some(Err(e)) => log(e),
+                        Some(Ok(Some(audio))) => match session.play(audio).await {
+                            Ok(track) => current = Some(track),
+                            Err(e) => log(e),
+                        },
                     }
                 }
             };
@@ -271,7 +295,7 @@ impl App {
             .message_audio(guild, subscription, author, text)
             .await?
         {
-            session.play(audio).await?;
+            session.play(audio).await?.finish().await?;
             #[cfg(debug_assertions)]
             eprintln!("Guild {guild} の VC で再生しました");
         }

@@ -340,10 +340,12 @@ impl Session {
         Ok(f(&mut call.driver))
     }
 
-    pub(crate) async fn play(&self, mut audio: crate::services::Playback) -> Result<()> {
+    // Return as soon as the tail is in the bounded mixer queue. The caller
+    // can now request the next utterance without starting a second track.
+    pub(crate) async fn play(&self, mut audio: crate::services::Playback) -> Result<Playing> {
         let (input, feed) = playback(&mut audio.pcm).await?;
         let mut track = Track::new(input);
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::unbounded_channel();
         for event in [TrackEvent::Error, TrackEvent::End] {
             track.events.add_event(
                 EventData::new(AudioEvent::Track(event), Finished(tx.clone(), event)),
@@ -351,23 +353,17 @@ impl Session {
             );
         }
         drop(tx);
-        let _playing = Playing(self.with_driver(|d| d.play_only(track))?);
-        let play = async {
-            let finish = async {
-                ensure!(
-                    matches!(rx.recv().await, Some(TrackEvent::End)),
-                    "音声再生に失敗しました"
-                );
-                Ok(())
-            };
-            tokio::try_join!(feed, finish)?;
-            Ok(())
+        let mut playing = Playing {
+            handle: self.with_driver(|d| d.play_only(track))?,
+            events: rx,
         };
         tokio::select! {
             biased;
             _ = self.closed() => bail!("VCから切断されました"),
-            result = timeout(crate::wav::PLAYBACK_LIMIT, play) => result.context("音声再生タイムアウト")?,
+            result = timeout(crate::wav::PLAYBACK_LIMIT, feed) => result.context("音声受信タイムアウト")??,
+            _ = playing.events.recv() => bail!("音声の受信中に再生が終了しました"),
         }
+        Ok(playing)
     }
 }
 
@@ -406,8 +402,8 @@ fn float_pcm(pcm: Bytes) -> Bytes {
 pub(crate) async fn playback(
     pcm: &mut crate::wav::PcmStream,
 ) -> Result<(Input, impl Future<Output = Result<()>>)> {
-    // Start after the first block, with at most 800 ms queued ahead of playback.
-    let (tx, queue) = mpsc::channel(8);
+    // Start with one packet. Bound lookahead to 320 ms even on a fast connection.
+    let (tx, queue) = mpsc::channel(16);
     let current = float_pcm(pcm.next().await?.context("音声が空です")?);
     let source = ReadOnlySource::new(Pcm { current, queue });
     let input = RawAdapter::new(source, crate::wav::RATE, 2).into();
@@ -423,10 +419,26 @@ pub(crate) async fn playback(
     Ok((input, feed))
 }
 
-struct Playing(TrackHandle);
+pub(crate) struct Playing {
+    handle: TrackHandle,
+    events: mpsc::UnboundedReceiver<TrackEvent>,
+}
+
+impl Playing {
+    pub(crate) async fn finish(mut self) -> Result<()> {
+        let event = timeout(Duration::from_secs(10), self.events.recv())
+            .await
+            .context("音声再生タイムアウト")?;
+        ensure!(
+            matches!(event, Some(TrackEvent::End)),
+            "音声再生に失敗しました"
+        );
+        Ok(())
+    }
+}
 impl Drop for Playing {
     fn drop(&mut self) {
-        let _ = self.0.stop();
+        let _ = self.handle.stop();
     }
 }
 

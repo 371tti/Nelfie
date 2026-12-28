@@ -245,10 +245,10 @@ Bot Server は起動時に `GET /v1/operations` で提供中の操作を取得�
 | `official.typst.pdf` | source（Typst 原稿） | POST /pdf | PDF |
 | `official.tex.render` | source（MathText の数式 1 つ） | POST /render | PNG |
 
-音声合成には VOICEVOX ENGINE Lite の `streaming_talk` スタイルを使用します。中継は `segment_length=0.32` で合成を開始し、WAV ヘッダーと実際のバイト数を検証します。同時実行枠、16 MiB の出力上限、30 秒の合成期限は文ごとにリセットせず、要求全体に適用します。
+音声合成には VOICEVOX ENGINE Lite の `streaming_talk` スタイルを使用します。中継は WAV ヘッダーと実際のバイト数を検証します。同時実行枠、16 MiB の出力上限、30 秒の合成期限は文ごとにリセットせず、要求全体に適用します。
 
-- 通常は全文をまとめて合成し、`audio/wav` と全体の `Content-Length` を返します。本文は 100 ミリ秒分ずつ順次送信します。
-- VC 再生時は Bot が `Accept: audio/L16` を指定します。中継は[旧 Nelfie の文分割](https://github.com/371tti/Nelfie/blob/b7f41ed57cf75ba84f79fceacb8bac31b9bbf1a9/src/voice/text.rs#L644-L702)をもとに、文末と改行、12 文字以降の読点、36 文字以降の空白、最長 60 文字を目安に区切ります。小数点や時刻の区切りは保持します。要求あたり最大 16 分割で、16 番目には残りの本文をまとめます。
+- 通常は全文をまとめて合成し、`audio/wav` と全体の `Content-Length` を返します。合成単位は 0.32 秒で、本文は 20 ミリ秒分ずつ順次送信します。
+- VC 再生時は Bot が `Accept: audio/L16` を指定します。合成単位は 0.16 秒、文頭の追加無音は 0 秒、文末は 0.04 秒です。中継は[旧 Nelfie の文分割](https://github.com/371tti/Nelfie/blob/b7f41ed57cf75ba84f79fceacb8bac31b9bbf1a9/src/voice/text.rs#L644-L702)をもとに、文末と改行、12 文字以降の読点、36 文字以降の空白、最長 60 文字を目安に区切ります。小数点や時刻の区切りは保持します。要求あたり最大 16 分割で、16 番目には残りの本文をまとめます。
 - 前の文を再生している間に次の文を合成できます。声と話速・音高は全ての文で共通です。中継は各文のヘッダーを外して、`audio/L16;rate=48000;channels=2` の連続した音声を返します。途中で失敗した場合はストリームを打ち切ります。
 
 ### 審査と Bot Server の接続

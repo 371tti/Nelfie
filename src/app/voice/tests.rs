@@ -75,6 +75,8 @@ async fn speech_reaches_songbird_before_synthesis_finishes() -> Result<()> {
                                 return Body::from(WAV);
                             }
                             assert_eq!(params["speaker"], "7");
+                            assert_eq!(params["segment_length"], "0.16");
+                            assert_eq!(query["prePhonemeLength"], 0.0);
                             assert_eq!(query["speedScale"], 1.5);
                             if query["phrase"] == "さむずあっぷ" {
                                 let mut end = WAV[..44].to_vec();
@@ -86,16 +88,20 @@ async fn speech_reaches_songbird_before_synthesis_finishes() -> Result<()> {
                             let mut head = WAV[..44].to_vec();
                             head[4..8].copy_from_slice(&38436u32.to_le_bytes());
                             head[40..44].copy_from_slice(&38400u32.to_le_bytes());
-                            // 100 ms of stereo PCM at 48 kHz, followed by a gated 100 ms.
+                            // Gate all but the first 20 ms, split across arbitrary HTTP chunks.
                             head.extend_from_slice(&[0, 64, 0, 32].repeat(4800));
                             let prefix = stream::iter([
                                 head[..7].to_vec(),
                                 head[7..45].to_vec(),
-                                head[45..].to_vec(),
+                                head[45..44 + 3840].to_vec(),
                             ]);
                             let tail = stream::once(async move {
                                 gate.notified().await;
-                                (-16384i16).to_le_bytes().repeat(9600)
+                                head[44 + 3840..]
+                                    .iter()
+                                    .copied()
+                                    .chain((-16384i16).to_le_bytes().repeat(9600))
+                                    .collect::<Vec<_>>()
                             });
                             Body::from_stream(prefix.chain(tail).map(Ok::<_, Infallible>))
                         }
@@ -173,7 +179,28 @@ async fn speech_reaches_songbird_before_synthesis_finishes() -> Result<()> {
     };
     assert_eq!(embed.description.as_deref(), Some("A / B"));
     assert!(embed.fields.iter().any(|f| f.value == "1.50 倍"));
-    let (sub, ..) = app.command(42, origin(1), "vc join")?;
+    let (mut sub, actor, ..) = app.command(42, origin(1), "vc join")?;
+    let (progress, mut reports) = tokio::sync::mpsc::channel(1);
+    sub.turn = Some(Arc::new(crate::app::Turn {
+        progress: Some(progress),
+        ..Default::default()
+    }));
+    let (reply, _) = app
+        .execute(
+            42,
+            &mut sub,
+            &actor,
+            Default::default(),
+            super::Destination::Attachment(1024),
+        )
+        .await?;
+    assert!(matches!(
+        reply,
+        super::Output::Voice(super::VoiceAction::Listen { .. })
+    ));
+    // Discord waits for the progress channel to close before sending the final
+    // reply. The subscription must stay live for subsequent speech.
+    assert_eq!(timeout(Duration::from_secs(1), reports.recv()).await?, None);
     let mut audio = timeout(
         Duration::from_secs(5),
         app.message_audio(42, &sub, 2, "猫と猫舌。👍".into()),

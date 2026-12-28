@@ -12,7 +12,8 @@ pub(crate) const RATE: u32 = 48000;
 pub(crate) const MEDIA: &str = "audio/L16;rate=48000;channels=2";
 const FRAME: usize = 4;
 const BYTES_PER_SECOND: usize = RATE as usize * FRAME;
-const BLOCK: usize = BYTES_PER_SECOND / 10;
+// One Discord voice packet, 960 stereo frames at 48 kHz.
+const BLOCK: usize = BYTES_PER_SECOND / 50;
 pub(crate) const PLAYBACK_LIMIT: std::time::Duration =
     std::time::Duration::from_secs(40 + MAX_FILE.div_ceil(BYTES_PER_SECOND) as u64);
 
@@ -54,7 +55,7 @@ impl Wav {
         })
     }
 
-    /// Read at most 100 ms. Verify EOF before releasing the final block.
+    /// Read at most 20 ms. Verify EOF before releasing the final block.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>> {
         if self.remaining == 0 {
             return Ok(None);

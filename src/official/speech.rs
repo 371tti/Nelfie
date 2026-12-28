@@ -57,7 +57,7 @@ fn sentences(text: &str) -> Vec<String> {
     parts
 }
 
-async fn segment(v: &Backend, input: &Speech, text: &str) -> Result<Wav, Failure> {
+async fn segment(v: &Backend, input: &Speech, text: &str, playback: bool) -> Result<Wav, Failure> {
     let speaker = input.speaker.to_string();
     let query = fetch(
         v.client
@@ -76,10 +76,19 @@ async fn segment(v: &Backend, input: &Speech, text: &str) -> Result<Wav, Failure
     if let Some(pitch) = input.pitch {
         query.insert("pitchScale".into(), pitch.into());
     }
+    // Keep the default silence for downloadable files. For live audio, let
+    // the engine start speaking in its first chunk without clipping any PCM.
+    let length = if playback {
+        query.insert("prePhonemeLength".into(), 0.0.into());
+        query.insert("postPhonemeLength".into(), 0.04.into());
+        "0.16"
+    } else {
+        "0.32"
+    };
     let response = send(
         v.client
             .post(v.endpoint("streaming_synthesis"))
-            .query(&[("speaker", speaker.as_str()), ("segment_length", "0.32")])
+            .query(&[("speaker", speaker.as_str()), ("segment_length", length)])
             .json(&query),
         OUTPUT_LIMIT,
     )
@@ -95,7 +104,7 @@ pub(super) async fn synthesize(
     playback: bool,
 ) -> Result<Response, Failure> {
     if !playback {
-        let wav = segment(&v, &input, &input.text).await?;
+        let wav = segment(&v, &input, &input.text, false).await?;
         let length = wav.header.len() + wav.remaining;
         let header = wav.header.to_vec();
         let pcm = stream::try_unfold((wav, slot), move |(mut wav, slot)| async move {
@@ -114,7 +123,7 @@ pub(super) async fn synthesize(
     }
 
     let mut parts = sentences(&input.text).into_iter();
-    let first = segment(&v, &input, &parts.next().unwrap()).await?;
+    let first = segment(&v, &input, &parts.next().unwrap(), true).await?;
     // Keep one inference in flight. Once the current sentence has been sent
     // to the player, the next can synthesize while the previous one is playing.
     let state = (first, parts, OUTPUT_LIMIT, slot, v, input);
@@ -126,7 +135,7 @@ pub(super) async fn synthesize(
                     let Some(text) = parts.next() else {
                         return Ok(None);
                     };
-                    wav = segment(&v, &input, &text)
+                    wav = segment(&v, &input, &text, true)
                         .await
                         .map_err(|_| anyhow::anyhow!("文の合成に失敗しました"))?;
                 }

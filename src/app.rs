@@ -1024,7 +1024,9 @@ impl App {
             destination,
             input.focused.is_some(),
         );
-        input.display = call.turn.as_ref().map(|t| t.display.clone());
+        // Access holds the turn during execution. A VC subscription retains
+        // the invocation, but must not keep Discord's progress sender alive.
+        input.display = call.turn.take().map(|t| t.display.clone());
         input.settings = std::mem::take(&mut call.settings);
         input.state = std::mem::take(&mut call.state);
         input.can_manage = call.can_manage;
