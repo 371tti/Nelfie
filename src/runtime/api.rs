@@ -266,7 +266,14 @@ impl Manifest {
                         && (required.contains(id)
                             || crate::services::valid_operation(id)
                             || id == crate::policy::RESPONSES
-                            || id == crate::policy::EXPRESSIONS
+                            || matches!(
+                                id.as_str(),
+                                crate::policy::EXPRESSIONS
+                                    | crate::policy::MESSAGE
+                                    | crate::policy::PROFILE
+                                    | crate::policy::EXCHANGE
+                            )
+                            || (is_command && id == crate::policy::UPLOADS)
                             || id == crate::policy::CHANNEL
                             || (is_command
                                 && (crate::policy::builtin(id)

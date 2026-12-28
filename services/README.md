@@ -1,10 +1,10 @@
 # 公式 API をローカルで試す
 
-[VOICEVOX ENGINE Lite](voicevox-lite/README.md)、[Typst](typst/README.md)、[TeX](tex/README.md) と Nelfie の公式 API、レジストリ、Bot Server をまとめて起動できます。Discord トークンは不要です。
+[VOICEVOX ENGINE Lite](voicevox-lite/README.md)、[Typst](render/typst/README.md)、[TeX](render/tex/README.md) と Nelfie の公式 API、レジストリ、Bot Server をまとめて起動できます。Discord トークンは不要です。
 
 ## 準備
 
-Linux で Rust 1.96 以降、C/C++ ビルド環境、Python 3、uv、util-linux の `/usr/bin/prlimit`、libseccomp 2、和文フォント（Noto CJK JP など）を用意します。以下はリポジトリのルートで実行します。
+Linux で Rust 1.96 以降、C/C++ ビルド環境、デモ用の Python 3.11 以降、和文フォント（Noto CJK JP など）を用意します。以下はリポジトリのルートで実行します。
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -13,10 +13,7 @@ for plugin in voicevox voice-channel typst tex ping dice time-tool openai-provid
   target/debug/nelfie build "plugins/$plugin"
 done
 (cd services/voicevox-lite && cargo build --locked -p voicevox-engine-lite-http)
-for service in typst tex; do
-  uv venv "services/$service/.venv"
-  uv pip install --python "services/$service/.venv/bin/python" -r "services/$service/requirements.txt"
-done
+cargo build --locked --manifest-path services/render/Cargo.toml
 ```
 
 音声モデル、ONNX Runtime、辞書は含めていません。用意済みの Lite のデータを次のように指定します。新規に用意する場合は [Lite の手順](voicevox-lite/README.md#起動)で作成したディレクトリに読み替えてください。
@@ -44,7 +41,7 @@ python3 -B services/demo.py --voice-data ../VOICEVOX_ENGINE_LITE/data
 
 画像と音声は管理画面でプレビューできます。音声サンプルは VOICEVOX:ずんだもん です。`/vc speaker` の話者とスタイルの補完も試せます。個人設定の保存と [VC 読み上げ](../docs/servers.md#vc-読み上げ)には Discord 接続が必要です。
 
-Typst の PNG 出力は 1 ページまでです。外部パッケージは取得できません。TeX は MathText が扱える単一の数式に対応し、`$...$`、`$$...$$`、`\(...\)`、`\[...\]` で囲めます。
+Typst の PNG 出力は 1 ページまでです。Typst Universe のパッケージを使う場合は packages.typst.org への HTTPS 通信が必要です。TeX は RaTeX が扱える単一の数式に対応し、`$...$`、`$$...$$`、`\(...\)`、`\[...\]` で囲めます。
 
 起動時の生成結果は `target/official-demo/` に保存されます。Ctrl+C でサービスを終了すると、テスト用の Guild とレジストリは削除され、生成結果は残ります。自動確認だけ行う場合は `--check` を追加します。3 つの処理サーバーを自分で起動済みの場合は `--voice-data` を省略します。
 
@@ -53,4 +50,4 @@ Typst の PNG 出力は 1 ページまでです。外部パッケージは取得
 | 8081、8082、8083 | パッケージレジストリ、公式 API、Bot Server と管理画面 |
 | 50021、50022、50023 | VOICEVOX ENGINE Lite、Typst、TeX |
 
-このスクリプトはローカルのサンプル ZIP を自動承認する開発専用です。通常の審査とサービス別の利用制限は[サーバーの起動と管理](../docs/servers.md#公式ホストでの審査と公式-api)に従ってください。レンダリングの正常系と不正入力は `python3 -B services/test_render_server.py` で検証できます。
+このスクリプトはローカルのサンプル ZIP を自動承認する開発専用です。通常の審査とサービス別の利用制限は[サーバーの起動と管理](../docs/servers.md#公式ホストでの審査と公式-api)に従ってください。[Rust 製レンダラーの設定と HTTP API](render/README.md) も参照してください。レンダリングの正常系と不正入力は Python の `cbor2` をインストールしてから `python3 -B services/test_render_server.py` で検証できます。

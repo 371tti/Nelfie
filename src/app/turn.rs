@@ -5,8 +5,8 @@ use crate::services::UserError;
 mod discord;
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub(super) use discord::fetch;
 pub(crate) use discord::{ImageSource, image_media};
+pub(super) use discord::{cdn_url, fetch};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -154,12 +154,16 @@ fn valid_image(media: &str, bytes: &[u8]) -> bool {
 
 impl Images {
     pub(super) fn source(&self, scope: &Scope, id: &str) -> Result<Vec<u8>> {
+        self.file(scope, id).map(|(_, bytes)| bytes)
+    }
+
+    pub(super) fn file(&self, scope: &Scope, id: &str) -> Result<(String, Vec<u8>)> {
         self.0
             .lock()
             .unwrap()
             .iter()
             .find(|i| i.id == id && i.scope == *scope && i.created.elapsed() < TTL)
-            .map(|i| i.bytes.clone())
+            .map(|i| (i.media.clone(), i.bytes.clone()))
             .ok_or_else(|| {
                 UserError(
                     "この会話から画像を参照できません。期限切れの場合は画像を再送してください。"

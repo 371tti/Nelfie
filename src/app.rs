@@ -7,7 +7,7 @@ mod responses;
 mod turn;
 pub(crate) mod updates;
 pub use calls::Access;
-pub(crate) use turn::{Turn, image_media};
+pub(crate) use turn::Turn;
 mod interaction;
 #[cfg(test)]
 mod testing;
@@ -237,10 +237,14 @@ impl Guild {
     }
     fn validate(&self) -> Result<()> {
         let mut names = HashSet::new();
+        let mut menus = 0;
         let mut definitions = crate::runtime::Definitions::default();
         for plugin in self.plugins.values() {
             definitions.check_installed(&plugin.package.manifest)?;
             for command in plugin.registrations.iter() {
+                if command.kind == twilight_model::application::command::CommandType::Message {
+                    menus += 1;
+                }
                 let name = &command.name;
                 ensure!(
                     !crate::discord::global::reserved(name),
@@ -252,7 +256,11 @@ impl Guild {
                 );
             }
         }
-        ensure!(names.len() <= 100, "登録できるコマンドは合計100件までです");
+        ensure!(menus <= 5, "メッセージメニューは合計5件までです");
+        ensure!(
+            names.len() - menus <= 100,
+            "登録できるコマンドは合計100件までです"
+        );
         Ok(())
     }
 }
@@ -378,6 +386,7 @@ struct Core {
     external: Semaphore,
     conversations: turn::Conversations,
     images: turn::Images,
+    avatar_origin: reqwest::Url,
     conversions: Arc<Semaphore>,
     previews: expressions::Previews,
     responses: responses::Responses,
@@ -419,6 +428,7 @@ impl App {
             external: Semaphore::new(6),
             conversations: Default::default(),
             images: Default::default(),
+            avatar_origin: "https://cdn.discordapp.com/".parse()?,
             conversions: Arc::new(Semaphore::new(2)),
             previews: Default::default(),
             responses: responses::Responses::new()?,

@@ -1,4 +1,6 @@
 use super::{Actor, App, Installed, Invocation, Turn, turn::Scope};
+mod discord;
+mod exchange;
 mod optional;
 use crate::{
     policy,
@@ -53,8 +55,8 @@ pub struct Access {
     destination: Destination,
     turn: Option<Arc<Turn>>,
     scope: Option<Scope>,
-    // Only the explicitly selected image is delegated, never the conversation.
-    image: Option<(Scope, String)>,
+    http: Option<Arc<twilight_http::Client>>,
+    exchange: exchange::Exchange,
     progress: AtomicU8,
     context_read: std::sync::atomic::AtomicBool,
     previews: AtomicU8,
@@ -90,7 +92,8 @@ impl Access {
                 turn: call.turn.clone(),
                 scope: (!completing && call.command.uses.iter().any(|s| s == policy::CONTEXT))
                     .then(|| Scope::new(guild, call, actor)),
-                image: None,
+                http: call.turn.as_ref().and_then(|t| t.http.clone()),
+                exchange: Default::default(),
                 progress: AtomicU8::new(4),
                 context_read: Default::default(),
                 previews: AtomicU8::new(8),
@@ -118,7 +121,8 @@ impl Access {
             destination: self.destination,
             turn: None,
             scope: if optional { None } else { self.scope.clone() },
-            image: None,
+            http: self.http.clone(),
+            exchange: Default::default(),
             progress: AtomicU8::new(0),
             context_read: Default::default(),
             previews: AtomicU8::new(8),
@@ -216,6 +220,16 @@ impl Access {
             self.charge()?;
         }
         if valid_operation(operation) {
+            ensure!(input.len() <= 65536, "公式 API の入力が大きすぎます");
+            let input = if crate::services::is_typst(operation) {
+                self.document(&input)?
+            } else {
+                ensure!(
+                    serde_json::from_str::<serde_json::Value>(&input)?.is_object(),
+                    "公式 API の入力が不正です"
+                );
+                input.into_bytes()
+            };
             let api = &self
                 .app
                 .0
@@ -250,21 +264,27 @@ impl Access {
             64
         };
         ensure!(input.len() <= kib << 10, "API の入力は {kib} KiB までです");
-        let arguments: serde_json::Value = serde_json::from_str(&input)?;
+        let mut arguments: serde_json::Value = serde_json::from_str(&input)?;
         ensure!(
             arguments.is_object(),
             "API の入力には JSON オブジェクトが必要です"
         );
+        if matches!(
+            operation,
+            policy::MESSAGE | policy::PROFILE | policy::UPLOADS
+        ) {
+            ensure!(!self.completing, "補完時には利用できません");
+            return self.discord(operation, arguments).await;
+        }
+        if operation == policy::EXCHANGE {
+            return self.attach(arguments["file"].as_str().context("file がありません")?);
+        }
         if operation == policy::EXPRESSIONS {
             ensure!(!self.completing, "補完中に画像は作成できません");
             let draft: super::expressions::Draft = serde_json::from_value(arguments)
                 .map_err(|_| UserError("画像の変換条件が不正です。".into()))?;
             let scope = self
-                .image
-                .as_ref()
-                .filter(|(_, id)| *id == draft.image)
-                .map(|(scope, _)| scope)
-                .or_else(|| self.turn.as_ref().and(self.scope.as_ref()))
+                .image_scope(&draft.image)
                 .context(UserError("この画像の利用は許可されていません。".into()))?;
             return self
                 .app
@@ -400,11 +420,9 @@ impl Access {
             package.validators[&op.name].input.is_valid(&arguments),
             UserError(format!("{} の引数が API の定義と一致しません。", op.name))
         );
-        if op.parameters["properties"]["image"]["format"] == "nelfie-image"
-            && let (Some(scope), Some(id)) = (&self.scope, arguments["image"].as_str())
-        {
-            access.image = Some((scope.clone(), id.to_owned()));
-        }
+        nelfie_file_refs::visit(&op.parameters, &mut arguments, &mut |id, image| {
+            self.delegate(&mut access, id, image)
+        })?;
         let _permits = self.app.admit(self.guild, &slots, &op.uses)?;
         tokio::select! {
             biased;

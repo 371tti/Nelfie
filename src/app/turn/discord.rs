@@ -47,7 +47,7 @@ pub(crate) fn image_media(file: &Attachment) -> Option<&'static str> {
     }
 }
 
-fn cdn_url(channel: u64, file: &Attachment) -> Result<Url> {
+pub(in crate::app) fn cdn_url(channel: u64, file: &Attachment) -> Result<Url> {
     let invalid = || UserError("Discord の添付画像を確認できません。".into());
     let url = Url::parse(&file.url).map_err(|_| invalid())?;
     ensure!(
@@ -169,15 +169,11 @@ impl Images {
                 (&turn.attachments, turn.message_id)
             };
         for file in files {
-            if image_media(file).is_none()
-                && !file
-                    .content_type
-                    .as_deref()
-                    .is_some_and(|m| m.starts_with("image/"))
-            {
+            // Other formats (e.g. SVG) belong to discord.files, not the vision input.
+            if image_media(file).is_none() {
                 continue;
             }
-            if file.size > MAX_IMAGE as u64 || images.len() >= 4 || image_media(file).is_none() {
+            if file.size > MAX_IMAGE as u64 || images.len() >= 4 {
                 if turn.passive {
                     continue;
                 }

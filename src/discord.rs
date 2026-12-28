@@ -62,11 +62,33 @@ pub(crate) fn definitions(
             crate::runtime::valid_id(name) && name.len() <= 32,
             "登録名が不正です: {name}"
         );
+        ensure!(
+            leaves
+                .iter()
+                .all(|cmd| cmd.name == root || !cmd.uses.iter().any(|s| s == crate::policy::MENU)),
+            "メッセージメニューはルートコマンドにのみ指定できます"
+        );
         let builder = if let Some(cmd) = leaves.iter().find(|cmd| cmd.name == root) {
             ensure!(
                 leaves.len() == 1,
                 "/{root} とそのサブコマンドは同時に登録できません"
             );
+            if cmd.uses.iter().any(|s| s == crate::policy::MENU) {
+                ensure!(
+                    cmd.arguments
+                        .iter()
+                        .any(|a| a.name == "message_id" && a.kind == "string" && a.required)
+                        && cmd
+                            .arguments
+                            .iter()
+                            .all(|a| !a.required || a.name == "message_id")
+                        && name.starts_with(|c: char| c.is_ascii_lowercase()),
+                    "メッセージメニューには英字で始まる登録名と必須の文字列引数 message_id が必要です"
+                );
+                let mut label = name.to_owned();
+                label[..1].make_ascii_uppercase();
+                result.push(CommandBuilder::new(label, "", CommandType::Message).build());
+            }
             let mut command = CommandBuilder::new(name, &cmd.description, CommandType::ChatInput);
             for option in arguments(cmd) {
                 command = command.option(option);
@@ -120,10 +142,21 @@ pub(crate) fn resolve(
     command: CommandData,
 ) -> Option<(String, BTreeMap<String, String>, Option<String>)> {
     let route = routes.registered.get(&command.id.get())?;
-    if command.guild_id != Some(Id::new(guild))
-        || command.kind != CommandType::ChatInput
-        || route != &command.name
+    if command.guild_id != Some(Id::new(guild)) || route != &command.name {
+        return None;
+    }
+    if command.kind == CommandType::Message
+        && command.options.is_empty()
+        && route.starts_with(|c: char| c.is_ascii_uppercase())
     {
+        let target = command.target_id?;
+        return Some((
+            command.name.to_ascii_lowercase(),
+            BTreeMap::from([("message_id".into(), target.to_string())]),
+            None,
+        ));
+    }
+    if command.kind != CommandType::ChatInput || route.bytes().any(|b| b.is_ascii_uppercase()) {
         return None;
     }
     let mut name = command.name;
@@ -493,6 +526,7 @@ async fn respond(
         let turn = crate::app::Turn {
             metadata: serde_json::json!({"author":author,"mentions":users,"channel":format!("<#{channel}>"), "guild_id":guild.to_string(), "interaction_id":interaction.id.to_string(), "minute":interaction.id.timestamp()/60_000}).to_string(),
             attachments: uploads,
+            http: Some(http.clone()),
             progress: Some(sender),
             display: display.clone(),
             ..Default::default()
@@ -815,6 +849,21 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn menu_binds_the_target_to_its_registered_alias() -> anyhow::Result<()> {
+        let mut routes = super::Routes::default();
+        routes.registered.insert(20, "Cite".into());
+        let data =
+            serde_json::json!({"id":"20","guild_id":"42","name":"Cite","type":3,"target_id":"77"});
+        let (name, args, focused) =
+            super::resolve(&routes, 42, serde_json::from_value(data.clone())?).unwrap();
+        assert_eq!(name, "cite");
+        assert_eq!(args["message_id"], "77");
+        assert!(focused.is_none());
+        assert!(super::resolve(&routes, 43, serde_json::from_value(data)?).is_none());
+        Ok(())
+    }
+
     use super::*;
     use serde_json::json;
     use std::collections::HashMap;

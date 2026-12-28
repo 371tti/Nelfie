@@ -15,12 +15,16 @@
 | 省略・`auto` | モデルに選択を任せる |
 | `off` | 一覧を推論先に渡さず、実行も禁止する |
 | `required` | 初回に少なくとも 1 つ使うよう要求する |
-| `typst/document@1.render` などの ID | 指定した 1 つだけを提示し、初回の使用を要求する。利用できない場合は推論前に知らせる |
+| `typst/document@2.render` などの ID | 指定した 1 つだけを提示し、初回の使用を要求する。利用できない場合は推論前に知らせる |
 
 本人が[自動記憶](chat.md#会話からの自動記憶)を有効にした場合、`auto` の初回の生成にだけ Chat 内部の `remember_user` が加わる。保存先は今回の発言者に固定される。プラグイン間 API として公開せず、補完や任意 API の一覧にも出さない。実行するとツールの利用枠を 1 回使う。
 
 | 提供元と操作 | 受け渡すもの |
 |---|---|
+| [quote/card@1.render](../plugins/quote/src/lib.rs) | このチャンネルの投稿 ID からモノクロの引用画像を作成する |
+| [quote/discord@1.message](../plugins/quote/src/lib.rs) | このチャンネルの投稿の本文と発言者を読む |
+| [quote/discord@1.profile](../plugins/quote/src/lib.rs) | Guild メンバーの表示名とユーザー名を取得する |
+| [quote/discord@1.avatar](../plugins/quote/src/lib.rs) | Guild メンバーのアイコンを PNG で返す |
 | [attendance/event@1.summary](../plugins/attendance/src/lib.rs) | 今のチャンネルのイベント名、開始時刻、定員、出欠別人数とキャンセル待ち人数。回答者の一覧は渡さない |
 | [giveaway/draw@1.status](../plugins/giveaway/src/lib.rs) | 景品、締切、当選枠、応募人数と発表済みの当選者 ID。応募者の一覧は渡さず、抽選は実行しない |
 | [poll/votes@1.results](../plugins/poll/src/lib.rs) | 質問、選択肢ごとの票数と締切。投票者の ID は渡さない |
@@ -35,7 +39,7 @@
 | [kaibun/history@1.list](kotoba.md#chat-から記録を振り返る) | 同じ条件で回文と発言者 ID を取得 |
 | [dice/random@1.roll](../plugins/dice/src/lib.rs) | 面数から出目を返す |
 | [dice/random@1.roll-many](../plugins/dice/src/lib.rs) | 2〜1,000 面のサイコロを 1〜100 個振り、各出目と合計を返す（Dice 0.2.0 以降） |
-| [typst/document@1.render](../plugins/typst/src/lib.rs) | Typst 原稿から PNG または PDF を返す |
+| [typst/document@2.render](../plugins/typst/src/lib.rs) | Typst 原稿から PNG または PDF を返す |
 | [tex/math@1.render](../plugins/tex/src/lib.rs) | TeX 数式から PNG を返す |
 | [voice-channel/voice@1.speakers](../plugins/voice-channel/src/lib.rs) | 話者名で絞り込み、スタイル ID を返す |
 | [voicevox/speech@1.synthesize](../plugins/voicevox/src/lib.rs) | テキストとスタイル ID を受けて WAV を返す。VC 接続や個人設定の読み出しは行わない |
@@ -60,14 +64,14 @@ Chat からは Chat 0.6.0 以降で `expressions/image@1.prepare` を許可す�
 
 ## Chat が任意 API をツールに変換する流れ
 
-提供側は [プラグイン間 API](plugin-api.md) の宣言に `discoverable` を付ける。Chat 固有のコードを追加する必要はない。例えば [Typst](../plugins/typst/src/lib.rs) はコマンドの引数を再利用し、[時刻取得](../plugins/time-tool/src/lib.rs) はコマンドを持たない API として配列を受け取る。
+提供側は [プラグイン間 API](plugin-api.md) の宣言に `discoverable` を付ける。Chat 固有のコードを追加する必要はない。例えば [Typst](../plugins/typst/src/lib.rs) は添付の配列を受け取る API を定義し、[時刻取得](../plugins/time-tool/src/lib.rs) はコマンドを持たない API として配列を受け取る。
 
 1. Chat のコマンドは `uses = "api.optional"` を宣言し、`ctx.apis()?` で許可された操作を取得する。質問ごとの指定で候補を絞る。
 2. 推論プラグインが操作の完全な ID をモデル向けの一時名に変換する。返された一時名はその要求の対応表で解決する。
 3. Chat はその質問で提示した ID に限り、`ctx.call(&name, &arguments)?` で実行する。Core が権限、提供元の状態、API の入力と戻り値を検証する。
 
 - Core は [許可と本人の権限](permissions.md#ai-ツールと本人の権限) に従い、同じ Guild の有効な提供元と承認時のパッケージのダイジェストを毎回確認する。自身と循環する提供元は候補から除外する。提供元の停止中は呼び出せず、削除・パッケージ更新で許可を解除する。設定変更や停止で実行中の呼び出しも中断する。
-- 実行者は起点のまま、設定と API 権限は提供元のものを使う。補完中は一覧だけ取得できる。1 プラグインにつき 32 ツール、一覧の合計 16 KiB、1 回の実行で 8 呼び出しまで。[リソース上限](plugin-resources.md) も適用する。
+- 実行者は起点のまま、設定と API 権限は提供元のものを使う。補完中は一覧だけ取得できる。1 プラグインにつき 32 ツール、一覧の合計 32 KiB、1 回の実行で 8 呼び出しまで。[リソース上限](plugin-resources.md) も適用する。
 - [Chat](../plugins/chat/src/lib.rs) は 1 ラウンドの要求を順に実行する。テキスト、JSON と公開可能なエラーを呼び出し ID ごとにまとめて推論先に返す。1 件 8 KiB を超える結果は範囲を絞るようエラーを返す。最大 4 ラウンドで、その後の生成ではツールを提示しない。
 - 画像付きの結果も呼び出しごとに推論先に返す。モデルは画像とテキストを確認して再試行できる。次のファイル生成を始めると前の添付候補を破棄し、最終回答と最後の組だけを返信する。複数ファイルは同じラウンドで生成する。Web の実行テストで複数ファイルを返すときは ZIP にまとめる。履歴には添付に成功した操作の ID と引数を[再編集用の参考情報](chat.md#会話の前提と添付の再編集)として残す。
 
@@ -90,3 +94,12 @@ Chat は継続データの内容を解釈せず、次の入力に `"continuation
 ## 入力中の表示
 
 メンション購読コマンドに `#[command(typing, uses = "discord.mentions")]` を指定すると、`discord.typing` が必要な権限に加わる。Core が起点のチャンネルだけで 500 ミリ秒後から約 8 秒ごとに [Discord の入力中表示](https://docs.discord.com/developers/resources/channel#trigger-typing-indicator) を更新し、完了・中断時に更新を止める。スラッシュコマンドは遅延応答を使う。
+
+## Quote とファイルの連携
+
+1. Typst 0.2.0 を有効にし、Quote の必須 API `typst/document@2` の提供元に選びます。
+2. Discord の投稿メニューで **アプリ → Quote** を選ぶか、同じチャンネルで `/quote message_id:` に ID または投稿リンクを指定します。元の本文を改変せずに画像化します。本文は800文字・24行以内です。
+3. Chat 0.8.0 の任意 API で、引用画像だけなら `quote/card@1.render` を許可します。投稿への返信で「この投稿を引用画像にして」と依頼できます。本文の読み取り、メンバー情報、アイコンはそれぞれ別に許可します。
+4. アイコンを加工するには `quote/discord@1.avatar` と `typst/document@2.render` を許可します。「この人のアイコンを使って名札を作って」のように対象のメンションを添えます。
+
+Chat は画像に `image1`、その他のファイルに `file1` などのラベルを割り当てます。画像は推論先に送信し、一般ファイルは名前・形式・サイズとラベルを提示します。ツールがファイルを読み、その内容や描画結果を推論先に返すことがあります。再利用できるのはその質問の処理中だけです。提供元を更新した場合は任意 API を再許可してください。

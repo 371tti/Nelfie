@@ -18,6 +18,34 @@ pub mod bindings {
 
 use bindings::nelfie::plugin::{interactions, services};
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Avatar {
+    None,
+    Color,
+    Grayscale,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct DiscordProfile {
+    pub id: String,
+    pub username: String,
+    pub display: String,
+    pub avatar: Option<String>,
+}
+#[derive(serde::Deserialize)]
+pub struct DiscordMessage {
+    pub id: String,
+    pub content: String,
+    pub author: DiscordProfile,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct Upload {
+    pub name: String,
+    pub media: String,
+    pub size: usize,
+    pub file: String,
+}
+
 /// A response with controls. Each click is a fresh invocation.
 pub struct Message {
     text: String,
@@ -240,6 +268,39 @@ impl Context {
     ) -> Result<ApiOutput, String> {
         let json = serde_json::to_string(input).map_err(|e| e.to_string())?;
         services::call(operation, &json)
+    }
+
+    /// Creates a temporary binary capability. Requires files.exchange.
+    pub fn put_file(&self, name: &str, media: &str, bytes: &[u8]) -> Result<String, String> {
+        services::put_file(name, media, bytes)
+    }
+    pub fn read_file(&self, reference: &str) -> Result<Vec<u8>, String> {
+        services::read_file(reference)
+    }
+    pub fn file_ref(&self, file: &services::File) -> Result<String, String> {
+        services::file_ref(file)
+    }
+    pub fn export_file(&self, reference: &str) -> Result<ApiOutput, String> {
+        self.call("files.exchange", &serde_json::json!({"file":reference}))
+    }
+    /// Returns only files attached to this interaction (discord.files).
+    pub fn uploads(&self, include_images: bool) -> Result<Vec<Upload>, String> {
+        self.json(
+            "discord.files",
+            &serde_json::json!({"include_images":include_images}),
+        )
+    }
+    pub fn discord_message(&self, id: &str, avatar: Avatar) -> Result<DiscordMessage, String> {
+        self.json(
+            "discord.message",
+            &serde_json::json!({"message_id":id,"avatar":avatar}),
+        )
+    }
+    pub fn discord_profile(&self, id: &str, avatar: Avatar) -> Result<DiscordProfile, String> {
+        self.json(
+            "discord.profile",
+            &serde_json::json!({"user_id":id,"avatar":avatar}),
+        )
     }
 
     /// Reference a generated image inside this conversation (discord.context).

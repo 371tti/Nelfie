@@ -1,4 +1,4 @@
-package nelfie:plugin@0.7.1;
+package nelfie:plugin@0.7.2;
 
 interface interactions {
     record button {
@@ -46,6 +46,10 @@ interface services {
     resource file;
     // Image references never expose bytes or Discord download URLs to Wasm.
     image-ref: func(value: borrow<file>) -> result<option<string>, string>;
+    // File references expire with this invocation. Only typed fields cross calls.
+    put-file: func(filename: string, media: string, bytes: list<u8>) -> result<string, string>;
+    read-file: func(reference: string) -> result<list<u8>, string>;
+    file-ref: func(value: borrow<file>) -> result<string, string>;
     caption: func(value: borrow<file>, text: string) -> result<_, string>;
     variant output {
         json(string),

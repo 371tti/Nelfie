@@ -1,8 +1,8 @@
 [package]
 name = "typst"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Typst のソースから PNG 画像または PDF を作成します。"
+description = "Typst Universe と添付ファイルに対応し、Typst から PNG 画像または PDF を作成します。"
 
 [lib]
 crate-type = ["cdylib"]

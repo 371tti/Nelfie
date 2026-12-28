@@ -1,6 +1,6 @@
 [package]
 name = "chat"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "画像を含む個人チャット、メンション・返信への応答、ツールによる成果物の作成と確認を提供します。"
 
@@ -9,5 +9,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 nelfie-sdk = { path = "../../crates/sdk" }
+nelfie-file-refs = { path = "../../crates/file-refs" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

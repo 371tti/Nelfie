@@ -21,8 +21,8 @@ fn catalog_json<'a>(operations: impl Iterator<Item = &'a Export>) -> Result<Stri
     let items: Vec<_> = operations.map(|op| contract(&op.name, op)).collect();
     let text = serde_json::to_string(&items)?;
     ensure!(
-        text.len() <= 16384,
-        UserError("API 定義の合計は 16 KiB までです。許可する操作を減らしてください。".into())
+        text.len() <= 32768,
+        UserError("API 定義の合計は 32 KiB までです。許可する操作を減らしてください。".into())
     );
     Ok(text)
 }

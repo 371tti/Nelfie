@@ -1,0 +1,17 @@
+[package]
+name = "render-server"
+version = "0.3.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+nelfie-document = { path = "../../../crates/document" }
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+rustix = { version = "1", features = ["process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "net", "process", "rt", "sync", "time"] }
+toml = "0.9"

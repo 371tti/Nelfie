@@ -1,26 +1,40 @@
-"""Run with python3 services/test_render_server.py after installing both workers."""
+"""Run with python3 services/test_render_server.py after building services/render."""
 
+import cbor2
+import os
 import json
-import threading
+import subprocess
+import tempfile
 import unittest
 from http.client import HTTPConnection
-
-from render_server import Server
+from pathlib import Path
 
 
 class RenderTest(unittest.TestCase):
     def start(self, service):
-        server = Server(service, 0)
-        self.addCleanup(server.server_close)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
-        self.address = server.server_address
+        self.typst = service == "typst"
+        target = Path(os.environ.get("CARGO_TARGET_DIR", "services/render/target"))
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        config = Path(root) / "config.toml"
+        config.write_text('host = "127.0.0.1"\nport = 0\nmax_concurrent = 1\n')
+        child = self.enterContext(subprocess.Popen([
+            target / f"debug/nelfie-{service}", "--config", config,
+        ], stderr=subprocess.PIPE, text=True))
+        self.addCleanup(child.terminate)
+        listener = child.stderr.readline().strip()
+        self.assertTrue(listener.startswith("Listening on http://127.0.0.1:"), listener)
+        self.address = ("127.0.0.1", int(listener.rsplit(":", 1)[1]))
 
-    def post(self, source, status, path="/render"):
+    def post(self, source, status, path="/render", files=()):
         conn = HTTPConnection(*self.address, timeout=22)
         try:
-            conn.request("POST", path, json.dumps({"source": source}),
-                         {"Content-Type": "application/json"})
+            if self.typst:
+                body = cbor2.dumps({"source": source, "files": list(files)})
+                mime = "application/cbor"
+            else:
+                body = json.dumps({"source": source})
+                mime = "application/json"
+            conn.request("POST", path, body, {"Content-Type": mime})
             response = conn.getresponse()
             self.assertEqual(response.status, status)
             body = response.read()
@@ -37,6 +51,12 @@ class RenderTest(unittest.TestCase):
         self.assertTrue(body.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertLess(int.from_bytes(body[16:20], "big"), 500)
         self.assertLess(int.from_bytes(body[20:24], "big"), 300)
+        files = [{"path":"assets/img.png", "data":body},
+                 {"path":"assets/sub.typ", "data":b'#image("img.png")'}]
+        self.post('#include "assets/sub.typ"', 200, files=files)
+        self.post('#include "assets/sub.typ"', 422)
+        self.post('x', 400, files=files * 2)
+        self.post('x', 400, files=[{"path":"../file", "data":b"bad"}])
         pages = "猫 #pagebreak() 犬"
         self.post(pages, 409)
         mime, body = self.post(pages, 200, "/pdf")

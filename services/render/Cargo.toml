@@ -1,0 +1,6 @@
+[workspace]
+members = ["server", "typst", "tex"]
+resolver = "3"
+
+[profile.dev]
+debug = 0

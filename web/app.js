@@ -69,10 +69,10 @@ async function api(path, data, headers = {}) {
     session.textContent = message
     throw Error(message)
   }
-  const attachment = response.headers.get('content-disposition')?.match(/^attachment; filename=([a-zA-Z0-9._-]+)$/)
+  const attachment = response.headers.get('content-disposition')?.match(/^attachment; filename(?:\*=UTF-8''([a-zA-Z0-9%._-]+)|=([a-zA-Z0-9._-]+))$/)
   if (response.ok && attachment) {
     const blob = await response.blob()
-    return new File([blob], attachment[1], {type: blob.type})
+    return new File([blob], attachment[1] ? decodeURIComponent(attachment[1]) : attachment[2], {type: blob.type})
   }
   const body = await response.text()
   if (!response.ok) {
@@ -363,6 +363,11 @@ const operations = new Map([
   ['discord.messages.watch', {label: '通常の投稿', title: 'チャンネルの投稿検知', description: '管理者が開始したチャンネルで、メンションのない投稿も含めて新着本文を受け取り、元の投稿に返信できる'}],
   ['discord.mentions', {label: 'メンション・返信', title: 'メンションと返信への応答', description: '有効にしたチャンネルで Bot へのメンションと Bot 宛ての返信を受け取る'}],
   ['discord.actor', {label: '操作ユーザー', title: '操作したユーザーの ID', description: 'コマンドやボタン、フォームを操作した本人の Discord ユーザー ID を取得する'}],
+  ['discord.message.menu', {label: 'メッセージメニュー', title: '投稿メニューからの起動', description: 'Discord の投稿メニューにコマンドを追加し、選んだ投稿の ID を受け取る'}],
+  ['discord.message', {label: '投稿の参照', title: '指定した投稿の読み取り', description: '実行中のチャンネルにある投稿を ID で指定し、本文と投稿者の名前・ID・アイコンを取得する。連携先のツールにも渡せる'}],
+  ['discord.profile', {label: 'メンバー情報', title: 'サーバー内のメンバー情報', description: 'ID で指定したメンバーの表示名、ユーザー名、アイコンを取得する'}],
+  ['discord.files', {label: '添付ファイル', title: '投稿と返信元の添付ファイルの取得', description: 'コマンドや呼び出し元の投稿、返信元の添付ファイルを読み取り、指定した連携先に渡せる'}],
+  ['files.exchange', {label: 'ファイル交換', title: '一時ファイルの読み書きと添付', description: '受け取ったファイルの内容を読み、作成したファイルを返信に添付したり別のツールに渡したりする'}],
   ['discord.context', {label: '発言者・画像', title: '発言者、返信元、添付画像の利用', description: '発言者やメンション先の名前・ID、投稿や操作の ID と時刻、返信元の本文や画像、添付・生成画像を会話に含める。連携先の AI にも送信できる'}],
   ['discord.expressions.prepare', {label: '絵文字・スタンプ', title: '絵文字・スタンプの作成', description: '指定した画像を PNG に変換し、依頼者が追加ボタンを押したときだけサーバーに登録する。本人と Bot の両方にエクスプレッション作成権限が必要'}],
   ['discord.progress', {label: '進捗表示', title: '返信中の進捗表示', description: '処理中に返信を更新する。最終結果は同じメッセージに表示する'}],

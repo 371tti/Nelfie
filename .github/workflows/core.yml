@@ -9,6 +9,8 @@ on:
       - Cargo.lock
       - config/bot.example.toml
       - crates/sdk/wit/**
+      - crates/document/**
+      - crates/file-refs/**
       - src/**
       - '!src/bin/nelfie-registry/**'
       - '!src/bin/nelfie-official.rs'

@@ -1,0 +1,11 @@
+[package]
+name = "nelfie-typst"
+version = "0.3.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+render-server = { path = "../server" }
+typst-as-lib = { version = "0.18", features = ["typst-kit-fonts", "typst-kit-embed-fonts", "packages", "ureq"] }
+typst-pdf = "0.15"
+typst-render = "0.15"

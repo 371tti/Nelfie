@@ -702,10 +702,16 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
             "official.typst.render":{"description":"image","media":"image/png","filename":"document.png"},
             "official.typst.pdf":{"description":"pdf","media":"application/pdf","filename":"document.pdf"}
         }))}))
-        .route("/v1/call/official.typst.render",post(move |headers:HeaderMap,Json(input):Json<Value>| {
+        .route("/v1/call/official.typst.render",post(move |headers:HeaderMap,data:axum::body::Bytes| {
             let tx=tx.clone();
             async move {
-                tx.send((headers["x-nelfie-plugin"].clone(),input)).unwrap();
+                assert_eq!(headers["content-type"],nelfie_document::MIME);
+                let doc=nelfie_document::Document::decode(&data).unwrap();
+                if doc.source=="$x^3$" {
+                    assert_eq!(doc.files[0].path,"draft.png");
+                    assert!(doc.files[0].data.starts_with(b"\x89PNG"));
+                }
+                tx.send((headers["x-nelfie-plugin"].clone(),json!({"source":doc.source}))).unwrap();
                 use base64::Engine;
                 let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
                 ([("content-type","image/png")],png)
@@ -720,7 +726,7 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
             if body.get("tools").is_none(){return text("no tools");}
             let call=|tool:&str,id:&str,args:Value|{
                 let selected=body["tools"].as_array().unwrap().iter().find(|t| t["name"].as_str().unwrap().ends_with(tool)).unwrap();
-                if tool=="typst_document_1_render" {
+                if tool=="typst_document_2_render" {
                     assert_eq!(selected["parameters"]["required"],json!(["source"]));
                     assert_eq!(selected["parameters"]["properties"]["format"]["enum"],json!(["png","pdf"]));
                 }
@@ -756,8 +762,8 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                         assert!(times["UTC"].as_str().unwrap().ends_with("+00:00"));
                         vec![
                             json!({"type":"reasoning","encrypted_content":"x".repeat(12000)}),
-                            call("typst_document_1_render","first",json!({"source":"$x^2$","format":"png"})),
-                            call("typst_document_1_render","second",json!({"source":format!("Rolled {roll}")}))
+                            call("typst_document_2_render","first",json!({"source":"$x^2$","format":"png"})),
+                            call("typst_document_2_render","second",json!({"source":format!("Rolled {roll}")}))
                         ]
                     }
                     "second" => {
@@ -768,7 +774,7 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                             assert_eq!(result["output"][1]["type"],"input_image");
                             assert!(result["output"][1]["image_url"].as_str().unwrap().starts_with("data:image/png;base64,iVBOR"));
                         }
-                        vec![call("typst_document_1_render","corrected",json!({"source":"$x^3$"}))]
+                        vec![call("typst_document_2_render","corrected",json!({"source":"$x^3$","files":[{"file":"image1","path":"draft.png"}]}))]
                     }
                     "corrected" => {
                         assert_eq!(last["output"][1]["type"],"input_image");
@@ -780,7 +786,7 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                 match last["content"].as_str().unwrap() {
                     "truncated" => return Json(json!({
                         "status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},
-                        "output":[call("typst_document_1_render","partial",json!({"source":"do not run"}))],
+                        "output":[call("typst_document_2_render","partial",json!({"source":"do not run"}))],
                         "error":{"message":"sensitive upstream error"}
                     })),
                     "force" => {
@@ -790,7 +796,7 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                     }
                     "invalid" => vec![
                         call("dice_random_1_roll-many","bad-count",json!({"count":101,"sides":6})),
-                        call("typst_document_1_render","bad-source",json!({"source":42})),
+                        call("typst_document_2_render","bad-source",json!({"source":42})),
                         call("time-tool_time_1_current-time","bad-time",json!({"timezones":"Asia/Tokyo"}))
                     ],
                     "chain" => vec![
@@ -804,7 +810,7 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                         assert!(input[2]["content"][1]["image_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
                         assert_eq!(input[1]["role"],"assistant");
                         let source=input[1]["content"].as_str().unwrap();
-                        assert!(source.contains("typst/document@1.render"));
+                        assert!(source.contains("typst/document@2.render"));
                         assert!(source.contains("$x^3$") && !source.contains("Rolled ") && source.contains("修正した図です"));
                         assert!(!source.contains("function_call") && !source.contains("test-image"));
                         return text("editable");
@@ -831,7 +837,7 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
     assert!(
         change(
             "chat",
-            Change::Apis([("typst/document@1.render".into(), "wrong".into())].into())
+            Change::Apis([("typst/document@2.render".into(), "wrong".into())].into())
         )
         .is_err()
     );
@@ -1098,7 +1104,7 @@ async fn official_catalog_can_chain_a_render_into_an_expression() -> Result<()> 
                 ],
                 None => {
                     assert!(tools.len() > 16);
-                    vec![call("typst_document_1_render","draw",json!({"source":"Hello"}))]
+                    vec![call("typst_document_2_render","draw",json!({"source":"Hello"}))]
                 }
                 Some("draw") => {
                     assert!(last["output"][0]["text"].as_str().unwrap().contains("image1"));
@@ -1118,6 +1124,7 @@ async fn official_catalog_can_chain_a_render_into_an_expression() -> Result<()> 
         "openai-provider",
         "chat",
         "typst",
+        "quote",
         "tex",
         "time-tool",
         "voicevox",

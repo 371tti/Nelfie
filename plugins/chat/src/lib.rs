@@ -55,6 +55,16 @@ mod commands {
             let question = Question::new(message, &discord.metadata, discord.images)?;
             return history.record(ctx, channel, question);
         }
+        let uploads = if choice == "off" {
+            vec![]
+        } else {
+            ctx.uploads(false)?
+        };
+        let message = if message.is_empty() && !uploads.is_empty() {
+            "添付ファイルを確認してください。"
+        } else {
+            message
+        };
         if (message.is_empty() && discord.images.is_empty()) || message.chars().count() > 2000 {
             return Ok(Reply::Text(
                 "2000 文字以内のメッセージか画像を送ってください。".into(),
@@ -109,6 +119,7 @@ mod commands {
             json!({
                 "model": model, "instructions":instructions, "input":input, "tools":tools,"require_tool":require_tool
             }),
+            uploads,
             learning.then_some(Learner {
                 profile,
                 shared: !private,
@@ -374,6 +385,8 @@ mod commands {
         uses = "openai-provider/text@3.models",
         uses = "api.optional",
         uses = "discord.context",
+        uses = "discord.files",
+        uses = "files.exchange",
         uses = "discord.progress",
         uses = "openai-provider/text@3.generate"
     )]
@@ -383,11 +396,13 @@ mod commands {
         #[arg("自分の履歴、要約、固定メモを消去します。回答の好みは残ります")] reset: Option<bool>,
         #[arg("自動、使用しない、必ず使用、またはこの質問で使うツールを指定", autocomplete = tool_choices)]
         tool: Option<String>,
-        #[arg("AI に送る画像（PNG・JPEG・WebP、4 MiB まで）")] image: Option<
+        #[arg("画像またはツールに渡す添付ファイル（4 MiB まで）")] image: Option<
             nelfie_sdk::AttachmentId,
         >,
         #[arg("会話で参照する Discord ユーザー")] user: Option<nelfie_sdk::UserId>,
-        #[arg("このチャンネルのメッセージ ID。リンクだけを参照します")] message_id: Option<String>,
+        #[arg("このチャンネルのメッセージ ID。許可済みのツールで参照できます")] message_id: Option<
+            String,
+        >,
     ) -> Result<Reply, String> {
         let reset = reset.unwrap_or(false);
         let mut message = message.unwrap_or_default();
@@ -428,6 +443,8 @@ mod commands {
         uses = "openai-provider/text@3.models",
         uses = "api.optional",
         uses = "discord.context",
+        uses = "discord.files",
+        uses = "files.exchange",
         uses = "discord.progress",
         uses = "openai-provider/text@3.generate"
     )]

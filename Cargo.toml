@@ -20,7 +20,10 @@ futures-util = "0.3"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 jsonschema = { version = "0.62", default-features = false }
+nelfie-document = { path = "crates/document" }
+nelfie-file-refs = { path = "crates/file-refs" }
 parking_lot = { version = "0.12", features = ["arc_lock"] }
+percent-encoding = "2"
 pollster = "0.4"
 rand = "0.9"
 regex = "1"

@@ -76,6 +76,7 @@ registry = "https://nelfie-plugin.371tti.net"
 
 ### 運営用の配置例
 
+
 以下は 2 つのホスト名を同じマシンで受ける場合の例です。ドメインの取得、DNS の設定、HTTPS の確認を済ませてから、実際の認証情報を使ってください。
 
 1. [Caddyfile](../deploy/official/Caddyfile) で 2 つのホスト名をそれぞれのループバックポートに転送します。公式 API ゲートウェイと処理サーバーは公開対象に含めません。
@@ -226,7 +227,10 @@ max_storage_kib = 32768
 
 ### 処理サーバーと公式 API
 
-[ビルドとデータの準備](../services/README.md#準備)を済ませ、使うサーバーをそれぞれ別の端末で起動します。各サーバーはループバックに限定し、Bot や公式 API のトークンを渡しません。以下は Nelfie と同じ親ディレクトリにある Lite のモデルと辞書を使う例です。
+
+公式 API と処理サーバーの接続先には HTTPS、またはループバック・プライベート IP（IPv4、IPv6 ULA）を直接指定した HTTP が使えます。HTTP では認証情報と処理内容が平文で流れるため、専用の閉域ネットワーク内に限定してください。レジストリのリモート接続には引き続き HTTPS を使います。
+
+[ビルドとデータの準備](../services/README.md#準備)を済ませ、使うサーバーをそれぞれ別の端末で起動します。この例はループバックで起動します。処理サーバーには Bot や公式 API のトークンを渡しません。以下は Nelfie と同じ親ディレクトリにある Lite のモデルと辞書を使う例です。
 
 ```sh
 services/voicevox-lite/target/debug/voicevox-engine-lite-http \
@@ -235,11 +239,11 @@ services/voicevox-lite/target/debug/voicevox-engine-lite-http \
 ```
 
 ```sh
-python3 -B services/render_server.py typst
+services/render/target/debug/nelfie-typst
 ```
 
 ```sh
-python3 -B services/render_server.py tex
+services/render/target/debug/nelfie-tex
 ```
 
 別の端末で上記の `NELFIE_OFFICIAL_TOKEN` を設定し、公式 API を起動します。利用する処理サーバーの URL は少なくとも 1 つ必要です。`config/official.toml` の `voicevox_url`、`typst_url`、`tex_url` のうち、使う行のコメントを外します。接続先と各処理の制限は環境変数で上書きできます。
@@ -256,9 +260,9 @@ Bot Server は起動時に `GET /v1/operations` で提供中の操作を取得�
 |---|---|---|---|
 | `official.voice.speakers` | 空オブジェクト | GET /speakers | JSON |
 | `official.voice.synthesize` | text、speaker（スタイル ID）、任意の speed と pitch | POST /audio_query、POST /streaming_synthesis | 添付用 WAV または VC 用 PCM |
-| `official.typst.render` | source（Typst 原稿、1 ページ） | POST /render | PNG |
-| `official.typst.pdf` | source（Typst 原稿） | POST /pdf | PDF |
-| `official.tex.render` | source（MathText の数式 1 つ） | POST /render | PNG |
+| `official.typst.render` | [CBOR の source と files](../services/render/typst/README.md)（1 ページ） | POST /render | PNG |
+| `official.typst.pdf` | CBOR の source と files | POST /pdf | PDF |
+| `official.tex.render` | source（RaTeX の数式 1 つ） | POST /render | PNG |
 
 音声合成には VOICEVOX ENGINE Lite の `streaming_talk` スタイルを使用します。中継は WAV ヘッダーと実際のバイト数を検証します。同時実行枠、16 MiB の出力上限、30 秒の合成期限は文ごとにリセットせず、要求全体に適用します。
 

@@ -1,0 +1,13 @@
+[package]
+name = "quote"
+version = "0.1.0"
+edition = "2024"
+description = "メッセージメニューや /quote で、投稿と発言者のアイコンを一枚の引用画像にします。Typst が必要です。"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+nelfie-sdk = { path = "../../crates/sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

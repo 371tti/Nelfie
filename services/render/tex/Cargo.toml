@@ -1,0 +1,13 @@
+[package]
+name = "nelfie-tex"
+version = "0.3.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+png = "0.17"
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-render = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = "0.1.16"
+render-server = { path = "../server" }

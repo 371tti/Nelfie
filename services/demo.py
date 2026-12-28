@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import secrets
 import signal
-import sys
 import subprocess
 import tempfile
 import time
@@ -24,8 +23,8 @@ BINARY = Path("target/debug/nelfie")
 PACKAGES = ("voicevox", "voice-channel", "typst", "tex", "ping", "dice", "time-tool")
 GRANTS = {"voicevox": ["official.voice.speakers", "official.voice.synthesize"],
           "voice-channel": ["voicevox/speech@1.speakers", "voicevox/speech@1.synthesize",
-                            "user.settings", "storage.channel", "discord.voice", "discord.messages.read"],
-          "typst": ["official.typst.render", "official.typst.pdf"], "tex": ["official.tex.render"], "ping": [],
+                            "user.settings", "storage.channel", "discord.voice", "discord.voice.announcements", "discord.messages.read"],
+          "typst": ["discord.files", "official.typst.render", "official.typst.pdf"], "tex": ["official.tex.render"], "ping": [],
           "dice": [], "time-tool": []}
 
 
@@ -64,18 +63,18 @@ def exercise(login, output, check):
         post("/plugins/openai-provider/settings",
              values={"api_key": "test-only-secret", "models": "example-small, example-medium"}).close()
         post("/plugins/openai-provider/enable").close()
-        install_chat_package("chat", ["discord.mentions", "discord.context", "discord.progress", "discord.typing", "api.optional", "storage.personal", "storage.channel", "user.settings",
+        install_chat_package("chat", ["discord.mentions", "discord.messages.history", "discord.files", "files.exchange", "discord.context", "discord.progress", "discord.typing", "api.optional", "storage.personal", "storage.channel", "user.settings",
                                       "openai-provider/text@3.models", "openai-provider/text@3.generate"],
                              {"openai-provider/text@3": "openai-provider"})
         post("/plugins/chat/enable").close()
-        tools = {"typst/document@1.render", "tex/math@1.render", "dice/random@1.roll", "dice/random@1.roll-many", "time-tool/time@1.current-time",
+        tools = {"typst/document@2.render", "tex/math@1.render", "dice/random@1.roll", "dice/random@1.roll-many", "time-tool/time@1.current-time",
                  "voice-channel/voice@1.speakers", "voicevox/speech@1.synthesize"}
         post("/plugins/chat/apis", values={name: catalog[name.split("/")[0]]["digest"] for name in tools}).close()
         with client.open(base, timeout=5) as result:
             chat = next(p for p in json.load(result)["plugins"] if p["id"] == "chat")
             assert set(chat["available_apis"]) == set(chat["api_grants"]) == tools
         with post("/complete", command="chat ask", focused="tool", arguments={"tool": "typst"}) as res:
-            assert json.load(res) == [["typst/document@1.render", "typst/document@1.render"]]
+            assert json.load(res) == [["typst/document@2.render", "typst/document@2.render"]]
         print("OK chat tools", sorted(tools))
         with post("/complete", command="chat model set", focused="model", arguments={"model": "medium"}) as res:
             assert json.load(res) == [["example-medium", "example-medium"]]
@@ -138,7 +137,7 @@ def main():
                 raise RuntimeError(child.stderr.read() if child.stderr else f"Service stopped at {url}")
             try:
                 with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}), timeout=2) as res:
-                    return json.load(res)
+                    return res.read()
             except urllib.error.URLError:
                 time.sleep(.1)
         raise TimeoutError(url)
@@ -153,11 +152,12 @@ def main():
                 ], env={"PATH": os.environ["PATH"], "RUST_LOG": "warn"})
                 processes.append(lite)
                 for worker in ("tex", "typst"):
-                    processes.append(subprocess.Popen([sys.executable, "-B", "services/render_server.py", worker],
-                                                      env={"PATH": os.environ["PATH"]}))
+                    child = subprocess.Popen([
+                        f"services/render/target/debug/nelfie-{worker}", "--config", root / f"{worker}.toml",
+                    ], env={})
+                    processes.append(child)
+                    wait_for(child, WORKERS[worker.upper() + "_URL"] + "/health")
                 wait_for(lite, WORKERS["VOICEVOX_URL"] + "/speakers", attempts=1800)
-                if any(p.poll() is not None for p in processes):
-                    raise RuntimeError("Could not start render workers")
             registry = start("registry", "--data", root / "registry",
                              NELFIE_REGISTRY_PUBLISHERS=json.dumps({"nelfie": publish}))
             wait_for(registry, REGISTRY + "/v1/packages")

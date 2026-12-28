@@ -647,7 +647,13 @@ fn render(reply: Reply) -> Result<Response> {
                     (header::CONTENT_TYPE, file.media.clone()),
                     (
                         header::CONTENT_DISPOSITION,
-                        format!("attachment; filename={}", file.filename),
+                        format!(
+                            "attachment; filename*=UTF-8''{}",
+                            percent_encoding::utf8_percent_encode(
+                                &file.filename,
+                                percent_encoding::NON_ALPHANUMERIC
+                            )
+                        ),
                     ),
                 ],
                 Bytes::from_owner(file),

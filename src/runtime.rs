@@ -333,9 +333,41 @@ impl Host {
                 .iter()
                 .any(|s| s == crate::policy::OPTIONAL_API)
     }
+
+    fn exchange(&self) -> Result<&Access, String> {
+        if !self.allowed.iter().any(|id| id == crate::policy::EXCHANGE) {
+            return Err("ファイル交換が許可されていません。".into());
+        }
+        self.access
+            .as_ref()
+            .ok_or("ファイル交換を利用できません。".into())
+    }
 }
 
 impl services::Host for Host {
+    fn put_file(
+        &mut self,
+        filename: String,
+        media: String,
+        bytes: Vec<u8>,
+    ) -> Result<String, String> {
+        self.exchange()?.put_file(filename, media, bytes)
+    }
+    fn read_file(&mut self, reference: String) -> Result<Vec<u8>, String> {
+        self.exchange()?.read_file(&reference)
+    }
+    fn file_ref(&mut self, file: Resource<File>) -> Result<String, String> {
+        let File::Attachment(file) = self.files.get(&file).map_err(|_| "添付がありません")?
+        else {
+            return Err("添付ではありません".into());
+        };
+        self.exchange()?.put_file(
+            file.filename.clone(),
+            file.media.clone(),
+            file.bytes.clone(),
+        )
+    }
+
     fn image_ref(&mut self, file: Resource<File>) -> Result<Option<String>, String> {
         let File::Attachment(image) = self.files.get(&file).map_err(|_| "添付がありません")?
         else {

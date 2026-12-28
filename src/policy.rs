@@ -23,6 +23,11 @@ pub const PERSONAL: &str = "storage.personal";
 pub const CHANNEL: &str = "storage.channel";
 pub const ACTOR: &str = "discord.actor";
 pub const CONTEXT: &str = "discord.context";
+pub const EXCHANGE: &str = "files.exchange";
+pub const UPLOADS: &str = "discord.files";
+pub const MESSAGE: &str = "discord.message";
+pub const PROFILE: &str = "discord.profile";
+pub const MENU: &str = "discord.message.menu";
 pub const EXPRESSIONS: &str = "discord.expressions.prepare";
 pub const PROGRESS: &str = "discord.progress";
 pub const HISTORY: &str = "discord.messages.history";
@@ -48,6 +53,7 @@ pub fn builtin(id: &str) -> bool {
             | MENTIONS
             | TYPING
             | ACTOR
+            | MENU
             | CONTEXT
             | PROGRESS
     )
@@ -96,7 +102,7 @@ pub fn permissions(manifest: &Manifest) -> Permissions {
         .map(|id| {
             let level = match id.as_str() {
                 TYPING | PROGRESS | "discord.buttons" | "discord.forms" => 1,
-                SETTINGS | PERSONAL | CHANNEL | ACTOR | OPTIONAL_API => 2,
+                SETTINGS | PERSONAL | CHANNEL | ACTOR | OPTIONAL_API | EXCHANGE | MENU => 2,
                 name if name.contains('/') => 2,
                 _ => 3,
             };

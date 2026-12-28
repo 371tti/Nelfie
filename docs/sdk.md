@@ -1,6 +1,6 @@
 # Nelfie プラグイン SDK
 
-Nelfie の `v0.3` ブランチは Rust SDK と WIT の 0.7.1 を使います。プラグインの ID とバージョンは Cargo、コマンドと API は Rust、管理画面に出す設定は `config.yaml` で定義します。
+Nelfie の `v0.3` ブランチは Rust SDK と WIT の 0.7.2 を使います。プラグインの ID とバージョンは Cargo、コマンドと API は Rust、管理画面に出す設定は `config.yaml` で定義します。
 
 ## fork から最初のプラグインを作る
 
@@ -134,7 +134,7 @@ mod commands {
 
 ### プラグイン間 API
 
-`#[provide]` で操作を公開できます。コマンドと同じ処理を公開する場合は `#[command(api = "typst/document@1.render", output = "file", discoverable)]` のように指定します。必須の接続先と、実行時に選べる任意 API のどちらも同じ `ctx.call()` で呼び出せます。[API の宣言と利用例](plugin-api.md)と [Chat のツールとして許可する手順](tools.md)を参照してください。
+`#[provide]` で操作を公開できます。コマンドと同じ処理を公開する場合は `#[command(api = "typst/document@2.render", output = "file", discoverable)]` のように指定します。必須の接続先と、実行時に選べる任意 API のどちらも同じ `ctx.call()` で呼び出せます。[API の宣言と利用例](plugin-api.md)と [Chat のツールとして許可する手順](tools.md)を参照してください。
 
 メンションの処理中に入力中表示を出すには `#[command(typing, uses = "discord.mentions")]` を指定します。
 
@@ -288,3 +288,29 @@ CLI で公開する場合は、[公開トークンの発行と起動例](servers
 ## SDK の型を手元で調べる
 
 Nelfie のルートで `cargo doc --locked -p nelfie-sdk --no-deps --open` を実行します。[SDK ソース](../crates/sdk/src/lib.rs)と[マクロの実装](../crates/macros/src/lib.rs)も参照できます。
+
+## Discord の投稿とファイルの受け渡し
+
+[Quote](../plugins/quote/src/lib.rs) は投稿を読み、アバターと JSON を [Typst](../plugins/typst/src/lib.rs) に渡す実装例です。各ハンドラーの `uses` で使う権限を個別に宣言します。
+
+| 権限 | SDK | 取得範囲 |
+|---|---|---|
+| `discord.message.menu` | ルートコマンドの必須文字列引数 `message_id` | Discord のメッセージメニューで選択した ID。ほかの引数は任意にする |
+| `discord.message` | `ctx.discord_message(id, Avatar::Grayscale)?` | 実行チャンネルの指定投稿と発言者 |
+| `discord.profile` | `ctx.discord_profile(id, Avatar::Color)?` | 現在の Guild のメンバー名とアイコン。名前だけなら `Avatar::None` |
+| `discord.files` | `ctx.uploads(true)?` | 呼び出し元・返信元の添付。false なら画像入力用の PNG、JPEG、WebP を除く |
+| `files.exchange` | `put_file`、`read_file`、`file_ref`、`export_file` | 作成・受領したバイナリの読み書きと添付 |
+
+```rust
+// #[requires(api = "typst/document@2", file = "render")]
+// uses = "files.exchange", uses = "typst/document@2.render"
+let file = ctx.put_file("data.txt", "text/plain", "こんにちは".as_bytes())?;
+ctx.call("typst/document@2.render", &serde_json::json!({
+    "source": "#text(read(\"data.txt\"))",
+    "files": [{"path":"data.txt","file":file}]
+}))
+```
+
+受け手は JSON Schema の文字列に `"format":"nelfie-file"` を付けます。画像専用の入力は `nelfie-image` です。`properties` と `items` の入れ子にも対応します。参照は指定した引数を受け取った呼び出し先だけに渡ります。`ctx.read_file(&id)?` がバイト列を返します。戻り値は `output = "file"` とし、`ctx.export_file(&id)` で返します。呼び出し側は `ApiOutput::Attachment` を `ctx.file_ref(&file)?` で再利用できます。
+
+ファイルは1件4 MiB、実行ごとに16件・合計16 MiB、読み取り16回まで。一般ファイルの参照は実行終了時に失効します。画像の会話履歴は従来の期限に従います。Typst へ送る際は Core が参照を解決し、[CBOR の文書](../services/render/typst/README.md)に変換します。アバター URL や Discord の署名付き URL はプラグインに渡しません。

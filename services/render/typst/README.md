@@ -1,0 +1,55 @@
+# Typst PNG・PDF サービス
+
+Typst の原稿を CBOR で受け取り、PNG または PDF を返す。Nelfie 本体や Python、Typst CLI は不要。
+
+## 起動
+
+Typst 標準の欧文・数式フォントはバイナリに含まれる。日本語を使う場合は、実行環境に Noto Serif CJK JP などの和文フォントをインストールする。Debian や Ubuntu では `apt install fonts-noto-cjk` で導入できる。
+
+リポジトリ直下からビルドして起動する。
+
+```sh
+cargo build --release --locked --manifest-path services/render/Cargo.toml -p nelfie-typst
+services/render/target/release/nelfie-typst --host 127.0.0.1 --port 50022
+```
+
+別の端末から `curl --fail http://127.0.0.1:50022/health` で応答を確認できる。
+
+## PNG
+
+`POST /render` は 216 ppi、余白 8pt、白背景で原稿に合わせてページの大きさを決める。日本語の組版とフォントに `lang: "ja"`、`font: ("Libertinus Serif", "Noto Serif CJK JP")` を使う。これらの既定値は原稿内の `#set` で変更できる。複数ページになる場合は HTTP 409 を返す。
+
+## 添付と Typst Universe
+
+`POST /render` と `POST /pdf` のリクエストは `Content-Type: application/cbor`。マップに `source`（文字列）と任意の `files`（配列）を指定する。各要素は `path`（相対パス）と `data`（CBOR バイト列）を持つ。最大12件、1件4 MiB、合計8 MiB、本文全体は8 MiB + 64 KiB。
+
+次の例は Python の `cbor2` と手元の `photo.png` を使う。
+
+```python
+from pathlib import Path
+from urllib.request import Request, urlopen
+import cbor2
+
+doc = {
+    "source": '#include "title.typ"\n#image("photo.png", width: 6cm)',
+    "files": [
+        {"path": "title.typ", "data": "= 写真".encode()},
+        {"path": "photo.png", "data": Path("photo.png").read_bytes()},
+    ],
+}
+request = Request("http://127.0.0.1:50022/render", cbor2.dumps(doc),
+                  headers={"Content-Type": "application/cbor"})
+Path("example.png").write_bytes(urlopen(request).read())
+```
+
+添付はリクエスト内でのみ有効。`main.typ`、絶対パス、親ディレクトリ、重複を拒否する。`.typ` は UTF-8 で指定する。ローカルファイルの探索は行わない。
+
+`#import "@preview/cetz:0.3.4"` のように公開名とバージョンを指定する。許可リストは設けず、依存先もワーカーが `https://packages.typst.org` から取得する。キャッシュはワーカーのメモリ内だけに残る。Typst のバージョン、フォント、ネットワーク、実行上限によっては描画できない。取得先にはパッケージ名、バージョンと接続元が伝わる。
+
+## PDF
+
+`POST /pdf` はページやフォントの設定を加えず、原稿をそのままコンパイルする。複数ページにも対応する。
+
+## 配布
+
+バイナリと一緒に Typst の [Apache License 2.0](LICENSE-Typst.txt) と、typst-as-lib および埋め込みフォントなどの[ライセンス・著作権表示](NOTICE-Typst.txt)を配布する。

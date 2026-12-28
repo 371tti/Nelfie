@@ -1,10 +1,10 @@
 //! Only the official Bot Server holds this credential. It verifies per-operation
 //! grants and supplies the authenticated guild and plugin identity.
 mod speech;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Path, Request, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -121,6 +121,7 @@ impl Backend {
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub addr: SocketAddr,
+    bot_ip: Option<IpAddr>,
     voicevox_url: Option<String>,
     typst_url: Option<String>,
     tex_url: Option<String>,
@@ -176,21 +177,7 @@ pub async fn serve(settings: Settings) -> Result<()> {
             },
             Err(e) => return Err(e.into()),
         };
-        let engine = Url::parse(&origin)?;
-        let local = engine.host_str().is_some_and(|host| {
-            host.trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-        });
-        ensure!(
-            (engine.scheme() == "https" || (engine.scheme() == "http" && local))
-                && engine.username().is_empty()
-                && engine.password().is_none()
-                && engine.path() == "/"
-                && engine.query().is_none()
-                && engine.fragment().is_none(),
-            "{key} must be an HTTPS or loopback HTTP origin"
-        );
+        let engine = crate::services::official_origin(&origin).context(key)?;
         let setting = |suffix: &str, default| positive(&format!("NELFIE_{name}_{suffix}"), default);
         let voice = name == "VOICE";
         let parallel = setting("CONCURRENCY", limits.concurrency)?;
@@ -220,7 +207,20 @@ pub async fn serve(settings: Settings) -> Result<()> {
         !gateway.operations.is_empty(),
         "No official backends configured"
     );
-    axum::serve(TcpListener::bind(settings.addr).await?, router(gateway)).await?;
+    let mut app = router(gateway);
+    if let Some(ip) = settings.bot_ip {
+        app = only_bot(app, ip);
+    } else {
+        ensure!(
+            settings.addr.ip().is_loopback(),
+            "Set bot_ip when listening outside loopback"
+        );
+    }
+    axum::serve(
+        TcpListener::bind(settings.addr).await?,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -286,6 +286,19 @@ fn engine_client() -> Result<Client> {
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
         .build()?)
+}
+
+fn only_bot(app: Router, bot_ip: IpAddr) -> Router {
+    app.layer(axum::middleware::from_fn(
+        move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
+              request: Request,
+              next: axum::middleware::Next| async move {
+            if peer.ip() != bot_ip {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            next.run(request).await
+        },
+    ))
 }
 
 fn router(gateway: Gateway) -> Router {
@@ -357,54 +370,82 @@ async fn call_operation(
         .map_err(|_| (StatusCode::TOO_MANY_REQUESTS, "Concurrency limit"))?;
     let deadline = Deadline::now() + Duration::from_secs(30);
     timeout_at(deadline, async {
-        let Json(input) = Json::<serde_json::Value>::from_request(request, &())
-            .await
-            .map_err(|e| {
-                if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                    TOO_LARGE
-                } else {
-                    INVALID
-                }
-            })?;
-        if !input.is_object() {
-            return Err(INVALID);
-        }
-        let bytes = match id.as_str() {
-            SPEAKERS if input == serde_json::json!({}) => speakers(backend).await?,
-            SYNTHESIZE => {
-                let speech: Speech = serde_json::from_value(input).map_err(|_| INVALID)?;
-                if speech.speed.is_some_and(|v| !(0.5..=2.0).contains(&v))
-                    || speech.pitch.is_some_and(|v| !(-0.15..=0.15).contains(&v))
-                {
-                    return Err(INVALID);
-                }
-                if let Some(response) = backend.check(caller, &speech.text)? {
-                    return Ok(response);
-                }
-                return speech::synthesize(backend.clone(), speech, slot, deadline, playback).await;
+        let document = if matches!(id.as_str(), TYPST | TYPST_PDF) {
+            if single(request.headers(), "content-type") != Some(nelfie_document::MIME) {
+                return Err((
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "Expected application/cbor",
+                ));
             }
-            TYPST | TYPST_PDF | TEX => {
-                let document: Document = serde_json::from_value(input).map_err(|_| INVALID)?;
-                if let Some(response) = backend.check(caller, &document.source)? {
-                    return Ok(response);
-                }
-                let (path, signature): (&str, &[u8]) = if id == TYPST_PDF {
-                    ("pdf", b"%PDF-")
-                } else {
-                    ("render", b"\x89PNG\r\n\x1a\n")
-                };
-                let bytes = fetch(
-                    backend.client.post(backend.endpoint(path)).json(&document),
-                    OUTPUT_LIMIT,
-                )
-                .await?;
-                if !bytes.starts_with(signature) {
-                    return Err(BAD_ENGINE);
-                }
-                bytes
+            let bytes = axum::body::to_bytes(request.into_body(), nelfie_document::BODY_LIMIT)
+                .await
+                .map_err(|_| TOO_LARGE)?;
+            let doc = nelfie_document::Document::decode(&bytes).map_err(|_| INVALID)?;
+            if let Some(response) = backend.check(caller, &doc.source)? {
+                return Ok(response);
             }
-            _ => return Err(INVALID),
+            let path = if id == TYPST_PDF { "pdf" } else { "render" };
+            backend
+                .client
+                .post(backend.endpoint(path))
+                .header(header::CONTENT_TYPE, nelfie_document::MIME)
+                .body(bytes)
+        } else {
+            let Json(input) = Json::<serde_json::Value>::from_request(request, &())
+                .await
+                .map_err(|e| {
+                    if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                        TOO_LARGE
+                    } else {
+                        INVALID
+                    }
+                })?;
+            if !input.is_object() {
+                return Err(INVALID);
+            }
+            match id.as_str() {
+                SPEAKERS if input == serde_json::json!({}) => {
+                    return Ok((
+                        [(header::CONTENT_TYPE, operation.media)],
+                        speakers(backend).await?,
+                    )
+                        .into_response());
+                }
+                SYNTHESIZE => {
+                    let speech: Speech = serde_json::from_value(input).map_err(|_| INVALID)?;
+                    if speech.speed.is_some_and(|v| !(0.5..=2.0).contains(&v))
+                        || speech.pitch.is_some_and(|v| !(-0.15..=0.15).contains(&v))
+                    {
+                        return Err(INVALID);
+                    }
+                    if let Some(response) = backend.check(caller, &speech.text)? {
+                        return Ok(response);
+                    }
+                    return speech::synthesize(backend.clone(), speech, slot, deadline, playback)
+                        .await;
+                }
+                TEX => {
+                    let document: Document = serde_json::from_value(input).map_err(|_| INVALID)?;
+                    if let Some(response) = backend.check(caller, &document.source)? {
+                        return Ok(response);
+                    }
+                    backend
+                        .client
+                        .post(backend.endpoint("render"))
+                        .json(&document)
+                }
+                _ => return Err(INVALID),
+            }
         };
+        let bytes = fetch(document, OUTPUT_LIMIT).await?;
+        let signature: &[u8] = if id == TYPST_PDF {
+            b"%PDF-"
+        } else {
+            b"\x89PNG\r\n\x1a\n"
+        };
+        if !bytes.starts_with(signature) {
+            return Err(BAD_ENGINE);
+        }
         Ok(([(header::CONTENT_TYPE, operation.media)], bytes).into_response())
     })
     .await
@@ -497,6 +538,31 @@ pub(crate) mod tests {
         };
         gateway.register("VOICE", Arc::new(backend));
         router(gateway)
+    }
+
+    #[tokio::test]
+    async fn official_access_requires_both_the_bot_peer_and_token() {
+        let app = only_bot(
+            voice_api(Url::parse("http://127.0.0.1").unwrap()),
+            "192.168.10.11".parse().unwrap(),
+        );
+        for (peer, token, expected) in [
+            ("192.168.10.12:1234", "k", StatusCode::FORBIDDEN),
+            ("192.168.10.11:1234", "z", StatusCode::UNAUTHORIZED),
+            ("192.168.10.11:1234", "k", StatusCode::OK),
+        ] {
+            let req = Request::builder()
+                .uri("/v1/operations")
+                .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+                .header("X-Forwarded-For", "192.168.10.11")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", token.repeat(32)),
+                )
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected);
+        }
     }
 
     #[test]
@@ -617,7 +683,10 @@ pub(crate) mod tests {
         let engine = Router::new()
             .route(
                 "/render",
-                post(|Json(doc): Json<Document>| async move {
+                post(|headers: HeaderMap, data: axum::body::Bytes| async move {
+                    assert_eq!(headers[header::CONTENT_TYPE], nelfie_document::MIME);
+                    let doc = nelfie_document::Document::decode(&data).unwrap();
+                    assert_eq!(doc.files[0].data, [0, 255]);
                     if doc.source == "猫" {
                         (StatusCode::OK, &b"\x89PNG\r\n\x1a\n"[..])
                     } else if doc.source == "2" {
@@ -664,8 +733,18 @@ pub(crate) mod tests {
                     .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
                     .header("x-nelfie-guild", "1")
                     .header("x-nelfie-plugin", "test")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(json!({"source":source}).to_string()))
+                    .header(header::CONTENT_TYPE, nelfie_document::MIME)
+                    .body(Body::from(
+                        nelfie_document::Document {
+                            source: source.to_owned(),
+                            files: vec![nelfie_document::Asset {
+                                path: "bin".into(),
+                                data: vec![0, 255],
+                            }],
+                        }
+                        .encode()
+                        .unwrap(),
+                    ))
                     .unwrap(),
             )
         };

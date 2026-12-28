@@ -76,6 +76,10 @@ impl std::fmt::Display for UserError {
 }
 impl std::error::Error for UserError {}
 
+pub(crate) fn is_typst(name: &str) -> bool {
+    matches!(name, "official.typst.render" | "official.typst.pdf")
+}
+
 pub fn valid_operation(id: &str) -> bool {
     let mut parts = id.split('.');
     parts.next() == Some("official")
@@ -95,23 +99,32 @@ pub(crate) async fn body(mut response: Response, max: usize) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
+/// Only the host configures these links. Never accept an origin from a plugin.
+pub(crate) fn official_origin(value: &str) -> Result<Url> {
+    let url = Url::parse(value)?;
+    let private =
+        url.host_str().is_some_and(
+            |host| match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+                Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private(),
+                Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
+                Err(_) => false,
+            },
+        );
+    ensure!(
+        (url.scheme() == "https" || (url.scheme() == "http" && private))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "公式 API と処理サーバーには HTTPS またはループバック・プライベート IP の HTTP オリジンを指定してください"
+    );
+    Ok(url)
+}
+
 impl Services {
     pub async fn connect(url: &str, token: String) -> Result<Self> {
-        let origin = Url::parse(url)?;
-        let local = origin.host_str().is_some_and(|host| {
-            host.trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-        });
-        ensure!(
-            (origin.scheme() == "https" || (origin.scheme() == "http" && local))
-                && origin.username().is_empty()
-                && origin.password().is_none()
-                && origin.path() == "/"
-                && origin.query().is_none()
-                && origin.fragment().is_none(),
-            "公式 API には HTTPS またはループバック IP の HTTP オリジンを指定してください"
-        );
+        let origin = official_origin(url)?;
         ensure!(
             token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
             "公式 API の資格情報が不正です"
@@ -176,15 +189,12 @@ impl Services {
         guild: u64,
         plugin: &str,
         name: &str,
-        input: String,
+        input: Vec<u8>,
         destination: Destination,
         plugin_files: &Arc<Semaphore>,
     ) -> Result<Data> {
         let op = self.operations.get(name).context("未提供の操作です")?;
-        ensure!(
-            input.len() <= 65536 && serde_json::from_str::<serde_json::Value>(&input)?.is_object(),
-            "公式 API の入力が不正です"
-        );
+
         let file = if let Some(filename) = &op.filename {
             ensure!(
                 !matches!(destination, Destination::Attachment(0)),
@@ -215,7 +225,14 @@ impl Services {
             )
             .header("x-nelfie-guild", guild)
             .header("x-nelfie-plugin", plugin)
-            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                header::CONTENT_TYPE,
+                if is_typst(name) {
+                    nelfie_document::MIME
+                } else {
+                    "application/json"
+                },
+            )
             .body(input);
         // The bounded playback queue drains at real time, which can outlast
         // the synthesis deadline. Limit idle reads independently of duration.
@@ -296,5 +313,30 @@ impl Services {
                 body(response, MAX_JSON).await?,
             )?))
         }
+    }
+}
+
+#[test]
+fn official_http_requires_a_local_ip_literal() {
+    for url in [
+        "https://example.com",
+        "http://127.0.0.1",
+        "http://192.168.10.13:8082",
+        "http://10.1.0.1",
+        "http://172.31.0.1",
+        "http://[fd00::1]:50022",
+    ] {
+        assert!(official_origin(url).is_ok(), "{url}");
+    }
+    for url in [
+        "http://0.0.0.0",
+        "http://172.32.0.1",
+        "http://example.com",
+        "http://169.254.169.254",
+        "http://user@10.0.0.1",
+        "http://10.0.0.1/path",
+        "https://example.com/?q=1",
+    ] {
+        assert!(official_origin(url).is_err(), "{url}");
     }
 }

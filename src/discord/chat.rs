@@ -1,9 +1,5 @@
 use super::{Client, Component, Embed, Reply, attachments, expressions, notice};
-use crate::{
-    App,
-    app::{Turn, image_media},
-    services::UserError,
-};
+use crate::{App, app::Turn, services::UserError};
 use anyhow::Result;
 use serde_json::json;
 use std::time::Duration;
@@ -87,13 +83,9 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message, collect: bool) -> Op
     let reply_images: Vec<_> = parent
         .into_iter()
         .flat_map(|p| &p.attachments)
-        .filter(|a| image_media(a).is_some())
         .cloned()
         .collect();
-    if text.is_empty()
-        && reply_images.is_empty()
-        && !msg.attachments.iter().any(|a| image_media(a).is_some())
-    {
+    if text.is_empty() && reply_images.is_empty() && msg.attachments.is_empty() {
         return None;
     }
     let mentions: Vec<_> = msg.mentions.iter().filter(|u| u.id.get()!=bot).take(20).map(|u|
