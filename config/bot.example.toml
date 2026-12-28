@@ -22,8 +22,9 @@ max_permission_level = 3 # Maximum plugin permission level, from 0 to 3.
 # Optional package registry. Set NELFIE_REGISTRY_BOT_TOKEN only on trusted bots.
 # registry = "http://127.0.0.1:8081"
 
-# Official hosting only. Set both options and registry, and disable local uploads.
+# Official hosting only. Set official_api and registry, and disable local uploads.
 # official_api = "http://127.0.0.1:8082"
+# Optional writable cache of registry reviews. Defaults to approvals.json under data.
 # approvals = "data/approvals.json"
 
 # Keep credentials in the process environment, never in this file.

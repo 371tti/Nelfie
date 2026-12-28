@@ -162,6 +162,7 @@ mod tests {
         serde_json::from_value(json!({
             "id":id,"version":version,"digest":digest,"description":"test","commands":[],
             "publisher":"alice","fields":[],"groups":{},
+            "stats": nelfie::registry::Stats::default(),
             "publication":{"github":"https://github.com/alice/example","description":"example",
             "author":{"id":"alice","name":"Alice"}}
         }))

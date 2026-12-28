@@ -1,7 +1,8 @@
-//! The host approves the exact reviewed artifact. Guild grants are stored
+//! Registry reviews apply to an exact artifact. Guild grants are stored
 //! separately for each installation, including on updates.
 use crate::{
     app::Source,
+    registry::{Offer, Review},
     runtime::{Manifest, valid_id},
     services::Services,
 };
@@ -107,7 +108,7 @@ pub fn permissions(manifest: &Manifest) -> Permissions {
     Permissions { level, scopes }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Approval {
     registry: String,
@@ -125,7 +126,11 @@ pub struct OfficialHost {
 
 impl OfficialHost {
     pub fn new(api: Services, path: &Path) -> Result<Self> {
-        let approvals: Vec<Approval> = serde_json::from_slice(&fs::read(path)?)?;
+        let approvals: Vec<Approval> = if path.try_exists()? {
+            serde_json::from_slice(&fs::read(path)?)?
+        } else {
+            Vec::new()
+        };
         for a in &approvals {
             ensure!(
                 valid_id(&a.publisher)
@@ -140,7 +145,7 @@ impl OfficialHost {
             path: path.into(),
         })
     }
-    pub(crate) fn decision(&self, source: &Source, digest: &str) -> Option<bool> {
+    fn decision(&self, source: &Source, digest: &str) -> Review {
         self.approvals
             .read()
             .unwrap()
@@ -150,32 +155,33 @@ impl OfficialHost {
                     && a.publisher == source.publisher
                     && a.digest == digest
             })
-            .map(|a| !a.rejected)
+            .map_or(Review::Pending, |a| {
+                if a.rejected {
+                    Review::Rejected
+                } else {
+                    Review::Approved
+                }
+            })
     }
-    pub(crate) fn review(
-        &self,
-        source: &Source,
-        digest: &str,
-        review: crate::registry::Review,
-    ) -> Result<()> {
-        use crate::registry::Review;
+
+    // A complete, validated registry response replaces the offline snapshot.
+    // Never merge old decisions into the registry's view of a release.
+    pub fn sync_reviews(&self, origin: &str, offers: &[Offer]) -> Result<()> {
+        let next: Vec<_> = offers
+            .iter()
+            .filter(|o| o.stats.review != Review::Pending)
+            .map(|o| Approval {
+                registry: origin.into(),
+                publisher: o.publisher.clone(),
+                digest: o.listing.digest.clone(),
+                rejected: o.stats.review == Review::Rejected,
+            })
+            .collect();
         let mut current = self.approvals.write().unwrap();
-        let mut next = current.clone();
-        next.retain(|a| {
-            !(a.registry == source.registry
-                && a.publisher == source.publisher
-                && a.digest == digest)
-        });
-        if review != Review::Pending {
-            next.push(Approval {
-                registry: source.registry.clone(),
-                publisher: source.publisher.clone(),
-                digest: digest.into(),
-                rejected: review == Review::Rejected,
-            });
+        if *current != next || !self.path.try_exists()? {
+            crate::storage::replace(&self.path, &serde_json::to_vec_pretty(&next)?)?;
+            *current = next;
         }
-        crate::storage::replace(&self.path, &serde_json::to_vec_pretty(&next)?)?;
-        *current = next;
         Ok(())
     }
 }
@@ -204,11 +210,11 @@ pub fn availability(
     if policy.resources.budget(manifest).exceeded() {
         return Availability::ResourceExceeded;
     }
-    let decision = policy
-        .official
-        .as_ref()
-        .and_then(|h| source.and_then(|s| h.decision(s, digest)));
-    if decision == Some(false) {
+    let decision = match (&policy.official, source) {
+        (Some(host), Some(s)) => host.decision(s, digest),
+        _ => Review::Pending,
+    };
+    if decision == Review::Rejected {
         return Availability::Rejected;
     }
     if level == 0 {
@@ -230,7 +236,7 @@ pub fn availability(
     {
         return Availability::Unsupported;
     }
-    if decision == Some(true) {
+    if decision == Review::Approved {
         Availability::Available
     } else {
         Availability::PendingReview

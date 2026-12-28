@@ -3,21 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <title>Nelfie</title>
   <link rel="icon" href="/liner-css/static/icons/message-2.svg">
-  <link rel="stylesheet" href="/liner-css/css/optimized/style.css">
-  <link rel="stylesheet" href="/liner-css/css/optimized/layout.css">
-  <link rel="stylesheet" href="/liner-css/css/optimized/ui.css">
+  <link rel="preload" as="style" href="/liner-css/css/optimized/style.css">
+  <link rel="preload" as="style" href="/liner-css/css/optimized/layout.css">
+  <link rel="preload" as="style" href="/liner-css/css/optimized/ui.css">
   <link rel="stylesheet" href="/management.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <main id="welcome" class="layout-stack min-h-screen">
     <strong class="brand layout-cluster gap-half"><span data-icon="message-2" aria-hidden="true"></span>Nelfie</strong>
-    <div id="loading" class="ui-gradient-sweep">
+    <div id="loading">
       <progress aria-labelledby="session"></progress>
     </div>
-    <div id="session" role="status">ログイン状態を確認しています</div>
+    <div id="session" role="status">管理画面を読み込んでいます</div>
     <a id="login" class="ui-button-primary" href="/auth/login" hidden>Discord でログイン</a>
     <noscript>管理画面の操作には JavaScript が必要です。</noscript>
   </main>
@@ -50,9 +51,7 @@
           <a class="ui-button-primary" id="browse" href="/registry">プラグインを探す<span data-icon="forward" aria-hidden="true"></span></a>
         </div>
       </div>
-      <div id="status" role="status"></div>
       <div id="error" role="alert" hidden></div>
-      <div id="discord-status" role="status" hidden></div>
       <section id="moderation" class="layout-stack" hidden></section>
       <div id="plugin" class="layout-stack gap-2" hidden></div>
       <dl class="summary ui-panel" id="summary" hidden>
@@ -107,6 +106,10 @@
         <div id="empty" class="ui-panel layout-stack" role="status" hidden></div>
       </section>
     </main>
+  </div>
+  <div id="notifications" class="layout-stack gap-half">
+    <div id="discord-status" role="status" hidden></div>
+    <div id="status" role="status" hidden></div>
   </div>
   <dialog id="dialog" aria-labelledby="title">
     <div class="dialog-heading layout-cluster x-between">

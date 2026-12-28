@@ -34,7 +34,6 @@ pub struct Offer {
     pub listing: Listing,
     pub publisher: String,
     pub publication: Publication,
-    #[serde(default)]
     pub stats: Stats,
 }
 
@@ -148,6 +147,9 @@ impl RegistryClient {
     async fn request(request: RequestBuilder, limit: usize) -> Result<Vec<u8>> {
         let mut response = request.send().await?;
         let status = response.status();
+        if status.is_server_error() {
+            response.error_for_status_ref()?;
+        }
         ensure!(
             status.is_success()
                 || matches!(
@@ -178,13 +180,24 @@ impl RegistryClient {
     }
 
     pub async fn list(&self, viewer: &str) -> Result<Vec<Offer>> {
-        let mut request = self.client.get(self.endpoint.clone());
+        let mut request = self
+            .client
+            .get(self.endpoint.clone())
+            .header(header::CACHE_CONTROL, "no-cache");
         if let Some(token) = &self.token {
             request = request.bearer_auth(token).header("X-Nelfie-Actor", viewer);
         }
         let data = Self::request(request, 16 << 20).await?;
         let offers: Vec<Offer> = serde_json::from_slice(&data)?;
+        let mut digests = HashSet::new();
         for offer in &offers {
+            let digest = &offer.listing.digest;
+            ensure!(
+                digest.len() == 64
+                    && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                    && digests.insert(digest),
+                "配布物のダイジェストが不正または重複しています"
+            );
             ensure!(valid_id(&offer.publisher), "公開者 ID が不正です");
             offer.listing.manifest.validate()?;
             offer.publication.validate()?;
@@ -247,6 +260,7 @@ mod tests {
     fn published_contracts_are_immutable_and_references_cannot_define_them() -> Result<()> {
         use serde_json::json;
         let v1: Offer = serde_json::from_value(json!({
+            "stats": Stats::default(),
             "publication":{"github":"https://github.com/alice/math","description":"Math","author":{"id":"alice","name":"Alice"}},"publisher":"alice","digest":"digest","fields":[],"groups":{},
             "id":"math","version":"1.0.0","description":"Math","commands":[],
             "provides":[{"name":"math/integer@1.double","description":"Double an integer",

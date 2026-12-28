@@ -1,3 +1,12 @@
+// The native progress indicator paints even while Liner CSS and the session load.
+const stylesReady = Promise.all([...document.querySelectorAll('link[as="style"]')].map(link =>
+  new Promise((resolve, reject) => {
+    link.onload = resolve
+    link.onerror = () => reject(Error('スタイルを読み込めませんでした。'))
+    link.rel = 'stylesheet'
+  })
+)).then(() => document.getElementById('loading').classList.add('ui-gradient-sweep'))
+
 const $ = selector => document.querySelector(selector)
 const registryPage = location.pathname === '/registry'
 const pluginId = location.pathname.split('/')[4]
@@ -78,7 +87,28 @@ async function api(path, data, headers = {}) {
   return body && JSON.parse(body)
 }
 
+function toast(node, message, state) {
+  clearTimeout(node.timer)
+  node.hidden = !message
+  node.replaceChildren()
+  if (!message) return
+  node.className = 'ui-toast ui-state--' + state
+  const close = button('閉じる', () => toast(node, ''), 'quiet')
+  node.append(el('div', 'layout-cluster x-between gap-half', el('span', '', message), close))
+  const pause = () => clearTimeout(node.timer)
+  const resume = () => {
+    pause()
+    if (state === 'success' && !node.matches(':hover,:focus-within')) {
+      node.timer = setTimeout(() => toast(node, ''), 5000)
+    }
+  }
+  node.onmouseenter = close.onfocus = pause
+  node.onmouseleave = close.onblur = resume
+  resume()
+}
+
 function feedback(node, message, error = false) {
+  if (node.parentElement === $('#notifications')) return toast(node, message, error ? 'warning' : 'success')
   node.className = message ? 'ui-alert ui-state--' + (error ? 'warning' : 'success') : ''
   node.textContent = message
 }
@@ -158,7 +188,6 @@ async function change(path, data, message, headers) {
   }
   await loadGuild()
   feedback($('#status'), message)
-  $('#status').scrollIntoView({block: 'nearest'})
 }
 
 let formId = 0
@@ -633,7 +662,7 @@ function availability(plugin) {
   if (plugin.availability === 'official_only') return '公式ホスト限定'
   if (plugin.availability === 'unsupported') return '必要な API が未設定'
   if (plugin.availability === 'rejected') return '審査で却下'
-  if (plugin.availability === 'pending_review') return '公式審査待ち'
+  if (plugin.availability === 'pending_review') return 'このホストでは承認後に導入できます'
   if (plugin.availability !== 'available') return '提供不可'
   return ''
 }
@@ -758,10 +787,10 @@ function enableSwitch(plugin) {
     try {
       await api(base() + '/plugins/' + plugin.id + (input.checked ? '/enable' : '/disable'), {})
       await loadGuild()
+      feedback(message, plugin.id + (input.checked ? ' を有効にしました。' : ' を無効にしました。'))
     } catch (error) {
       input.checked = plugin.enabled
       feedback(message, error.message, true)
-      message.scrollIntoView({block: 'nearest'})
     } finally {
       management.inert = false
       label.removeAttribute('aria-busy')
@@ -1193,7 +1222,7 @@ function providedApis(plugin) {
 
 async function loadRegistry() {
   const params = new URLSearchParams(location.search)
-  if (params.has('for')) {
+  if (!moderation && params.has('for')) {
     const clear = el('a', '', 'API 条件を解除')
     clear.href = $('#registry-link').href
     const summary = $('#provider-search')
@@ -1206,8 +1235,7 @@ async function loadRegistry() {
     summary.hidden = false
     return
   }
-  packages = await api('/api/registry')
-  if (!moderation) updateApiFilter()
+  packages = await api(guild.id && !moderation ? base() + '/registry' : '/api/registry')
 }
 
 function listed(plugin) {
@@ -1323,7 +1351,6 @@ function publishPlugin() {
       location.assign($('#registry-link').href + (guild.id ? '&' : '?') + 'pending=1')
       return
     }
-    packages = null
     search.value = filter.value = ''
     $('#pending').checked = true
     await loadGuild()
@@ -1360,19 +1387,34 @@ function publishPlugin() {
   showDialog('プラグインを公開', form)
 }
 
+function releaseHeader(plugin) {
+  return el('div', 'layout-cluster gap-half release-heading', el('strong', '', plugin.id),
+    el('code', '', 'v' + plugin.version), reviewBadge(plugin), levelBadge(plugin.permissions))
+}
+
 function reportPlugin(plugin) {
   const reason = el('textarea', '')
   reason.rows = 5
-  reason.placeholder = '問題が起きる操作や状況を記入してください。'
+  reason.placeholder = '例）投票を作成すると、説明にない外部リンクが送られてきます。'
   reason.required = true
   reason.maxLength = 1000
+  const count = el('small', '', '0 / 1,000')
   const form = action('通報を送信', async () => {
     await registryAction('report', {digest: plugin.digest, reason: reason.value.trim()})
-    showDialog('通報を受け付けました', el('p', '', '管理者が内容を確認します。次の通報は 1 時間後に送信できます。'))
+    dialog.close()
+    feedback($('#status'), plugin.id + ' の通報を受け付けました。管理者が内容を確認します。')
   })
-  form.prepend(el('strong', '', plugin.id + ' v' + plugin.version),
-    el('label', 'ui-field', el('span', '', '通報理由（1,000 文字まで）'), reason),
-    el('small', '', '管理者に理由とアカウント ID を送ります。秘密情報は記入しないでください。通報は全プラグインを通じて 1 時間に 1 回までです。'))
+  const submit = form.querySelector('button')
+  submit.disabled = true
+  reason.oninput = () => {
+    count.textContent = reason.value.length + ' / 1,000'
+    submit.disabled = !reason.value.trim()
+  }
+  form.prepend(el('section', 'layout-stack gap-half', releaseHeader(plugin), publisherInfo(plugin)),
+    el('section', 'layout-stack gap-half',
+      el('label', 'ui-field', el('span', '', '通報理由（必須）'), reason),
+      el('div', 'layout-cluster x-between gap-half', el('small', '', 'トークンや個人情報は記入しないでください。'), count)),
+    el('small', '', '理由とあなたのアカウント ID が管理者に届きます。通報は全プラグインを通じて 1 時間に 1 回までです。'))
   showDialog('プラグインを通報', form)
 }
 
@@ -1386,13 +1428,11 @@ function rating(plugin) {
       try {
         feedback($('#status'), '')
         await registryAction('vote', {digest: plugin.digest, vote: selected ? null : vote})
-        await loadRegistry()
-        render()
+        await loadGuild()
         document.getElementById(item.id)?.focus({preventScroll:true})
       } catch (error) {
         row.inert = false
         feedback($('#status'), error.message, true)
-        $('#status').scrollIntoView({block:'nearest'})
       }
     }, selected ? 'primary' : 'secondary')
     item.id = vote + '-' + plugin.id
@@ -1420,7 +1460,8 @@ function registryItem(versions) {
     const plugin = versions[select.selectedIndex]
     const current = installed.find(item => item.id === plugin.id)
     const same = current?.digest === plugin.digest
-    const state = availability(plugin) || (same ? (current.enabled ? '有効' : '導入済み・無効') : current ? '別バージョンを導入済み' : '')
+    const next = same ? packages.find(o => o.id === plugin.id && o.update) : undefined
+    const state = same ? (current.enabled ? '有効' : '導入済み・無効') : current ? '導入中 v' + current.version : ''
     const badges = el('div', 'layout-cluster gap-half', reviewBadge(plugin), levelBadge(plugin.permissions))
     const actions = el('div', 'layout-cluster x-between gap-half', rating(plugin),
       same ? manageLink(current) : button('詳細を見る', () => review(plugin)))
@@ -1430,7 +1471,13 @@ function registryItem(versions) {
       ...plugin.commands.slice(0, 2).map(c => el('code', '', '/' + c.name)),
       ...providedApis(plugin).map(name => el('code', '', name)))
     if (state) badges.append(el('small', '', state))
+    if (availability(plugin)) badges.append(el('small', '', availability(plugin)))
     if (same) info.append(githubLink(plugin))
+    if (next || plugin.update) {
+      const target = next || plugin
+      badges.append(el('span', 'ui-badge ui-state--accent', '更新可' + (same ? ' v' + target.version : '')))
+      actions.append(button('更新を確認', () => checkUpdates(current, target.digest), 'primary'))
+    }
     body.replaceChildren(badges, el('p', '', plugin.publication.description), info, meta, actions)
   }
   select.onchange = () => {
@@ -1441,79 +1488,117 @@ function registryItem(versions) {
   return card
 }
 
-function moderatePlugin(plugin) {
+function reportDetails(report) {
+  const time = new Date(report.created * 1000).toLocaleString('ja-JP')
+  return el('section', 'report-details layout-stack gap-half',
+    el('div', 'layout-cluster x-between gap-half', el('strong', '', '通報 #' + report.id), el('small', '', time)),
+    el('p', 'report-reason', report.reason), el('small', '', '通報者　' + report.reporter))
+}
+
+function resolveReport(plugin, report) {
+  const form = action('対応済みにする', async () => {
+    await registryAction('resolve', {id:report.id})
+    dialog.close()
+    await loadGuild()
+    feedback($('#status'), '通報 #' + report.id + ' を対応済みにしました。')
+  })
+  showDialog('通報の対応を完了', releaseHeader(plugin), reportDetails(report),
+    el('p', '', 'この通報を未対応の一覧から外します。プラグインの審査状態は変わりません。'), form)
+}
+
+function moderatePlugin(plugin, reports) {
   const {digest, stats} = plugin
-  const info = el('div', 'layout-stack gap-half',
-    el('div', 'layout-cluster x-between', el('strong', '', plugin.id + ' v' + plugin.version), reviewBadge(plugin)),
-    publisherInfo(plugin), el('p', '', plugin.publication.description), githubLink(plugin),
-    el('small', '', 'SHA-256　', el('code', '', digest)))
-  const scopes = Object.keys(plugin.permissions.scopes)
+  const info = el('section', 'layout-stack', releaseHeader(plugin),
+    el('div', 'layout-cluster x-between', publisherInfo(plugin), githubLink(plugin)),
+    el('p', '', plugin.publication.description))
+  const details = el('div', 'ui-accordion', resourceDetails(plugin))
+  if (plugin.commands.length) details.append(el('details', '', el('summary', '', 'コマンド（' + plugin.commands.length + '）'),
+    ...plugin.commands.map(c => el('p', '', el('code', '', '/' + c.name), '　' + c.description))))
+  if (plugin.requires.length) details.append(el('details', '', el('summary', '', '必須 API'),
+    ...plugin.requires.map(req => el('p', '', el('code', '', req.api), '　' + requiredOperations(req)))))
+  if (plugin.provides.length) details.append(el('details', '', el('summary', '', '提供 API'),
+    ...plugin.provides.map(op => el('div', '', op.name, apiDetails(op)))))
+  details.append(el('details', '', el('summary', '', 'パッケージの識別情報'),
+    el('p', '', '公開者 ID　', plugin.publisher), el('p', '', 'SHA-256　', el('code', '', digest))))
   const actions = el('div', 'form-actions')
-  for (const [review, label] of [['rejected','却下'],['pending','再審査'],['approved','承認']]) {
+  for (const [review, label, explanation] of [
+    ['rejected', '却下する', 'このバージョンの掲載と新規導入を停止します。公式ホストでは、このバージョンと依存するプラグインが停止します。'],
+    ['pending', '審査待ちに戻す', '審査済みの一覧から外します。公式ホストで審査が必要な場合は、このバージョンと依存するプラグインが停止します。'],
+    ['approved', '承認する', 'このバージョンを審査済みとして掲載します。各 Guild への導入や有効化は行いません。']
+  ]) {
     if (stats.review === review) continue
     actions.append(button(label, () => {
-      const form = action(label + 'する', async () => {
+      const form = action(label, async () => {
         await registryAction('review', {digest, review})
         dialog.close()
         await loadGuild()
-        feedback($('#status'), plugin.id + ' v' + plugin.version + ' を' + label + 'しました。')
+        feedback($('#status'), plugin.id + ' v' + plugin.version + ' の審査状態を変更しました。')
       }, review === 'approved' ? 'primary' : 'danger')
-      form.firstElementChild.prepend(button('戻る', () => moderatePlugin(plugin), 'quiet'))
-      const explanation = review === 'approved' ? 'このバージョンを審査済みとして掲載します。導入と権限の許可は Guild ごとに必要です。'
-        : '審査済みの一覧から外し、この Bot の全 Guild でこのバージョンと依存するプラグインを停止します。'
-      showDialog(label + 'の確認', info, el('p', '', explanation), form)
+      form.firstElementChild.prepend(button('戻る', () => moderatePlugin(plugin, reports), 'quiet'))
+      showDialog('審査結果の確認', info, el('p', '', explanation), form)
     }, review === 'approved' ? 'primary' : 'secondary'))
   }
-  const details = el('div', 'layout-stack', info)
-  if (plugin.commands.length) details.append(el('details', '', el('summary', '', 'コマンド'),
-    ...plugin.commands.map(c => el('p', '', el('code', '', '/' + c.name), '　' + c.description))))
-  if (plugin.provides.length) details.append(el('details', '', el('summary', '', '提供 API'),
-    ...plugin.provides.map(op => el('div', '', op.name, apiDetails(op)))))
-  details.append(el('h3', '', '要求する権限'), permissionList(plugin, scopes), actions)
-  showDialog('バージョンの審査', details)
+  showDialog('バージョンの審査', info, ...reports.map(reportDetails), details,
+    el('section', 'layout-stack', el('h3', '', '要求する権限'), permissionList(plugin, Object.keys(plugin.permissions.scopes))), actions)
 }
 
 async function showModeration() {
   const params = new URLSearchParams(location.search)
-  const tab = params.get('moderate')
+  const labels = {pending:'審査待ち', reports:'未対応の通報', approved:'審査済み', rejected:'却下'}
+  const tab = Object.hasOwn(labels, params.get('moderate')) ? params.get('moderate') : 'pending'
   const section = $('#moderation')
   const {reports} = await registryAction('reports')
   const tabs = el('nav', 'ui-tabs')
+  tabs.setAttribute('aria-label', '審査と通報の一覧')
   const list = el('div', 'layout-stack')
-  for (const [id, name] of [['pending','審査待ち'], ['reports','通報'], ['approved','審査済み'], ['rejected','却下']]) {
-    const count = id === 'reports' ? reports.length : packages.filter(p => p.stats.review === id).length
-    const link = el('a', 'ui-tab', name + ' ' + count)
+  const input = el('input', '')
+  input.type = 'search'
+  input.value = section.querySelector('input')?.value || ''
+  input.placeholder = tab === 'reports' ? '名前・通報者・理由で検索' : '名前・バージョン・公開者で検索'
+  input.setAttribute('aria-label', input.placeholder)
+  const count = el('small', '')
+  count.setAttribute('role', 'status')
+  for (const [id, name] of Object.entries(labels)) {
+    const total = id === 'reports' ? reports.length : packages.filter(p => p.stats.review === id).length
+    const link = el('a', 'ui-tab', name, el('span', 'ui-count', String(total)))
     params.set('moderate', id)
     link.href = '/registry?' + params
     if (tab === id) link.setAttribute('aria-current','page')
     tabs.append(link)
   }
-  const rows = tab === 'reports' ? reports : packages.filter(p => p.stats.review === tab)
-  for (const row of rows) {
-    const report = tab === 'reports'
-    const plugin = report ? packages.find(p => p.digest === row.digest) : row
-    const item = el('article', 'ui-panel layout-stack gap-half',
-      el('div', 'layout-cluster x-between', el('strong', '', plugin.id + ' v' + plugin.version), reviewBadge(plugin)))
-    const controls = el('div', 'layout-cluster gap-half',
-      button('審査する', () => moderatePlugin(plugin), report ? 'secondary' : 'primary'))
-    if (report) {
-      item.append(el('small', '', new Date(row.created * 1000).toLocaleString('ja-JP') + '　通報者　' + row.reporter),
-        el('p', 'report-reason', row.reason))
-      controls.append(button('対応済みにする', () => {
-        const form = action('対応済みにする', async () => {
-          await registryAction('resolve', {id:row.id})
-          dialog.close()
-          await loadGuild()
-        })
-        showDialog('通報の対応を完了', el('p', 'report-reason', row.reason),
-          el('small', '', 'この通報を一覧から外します。審査の状態は変わりません。'), form)
-      }, 'primary'))
-    } else item.append(el('p', '', plugin.publication.description))
-    item.append(el('div', 'layout-cluster x-between', publisherInfo(plugin), controls))
-    list.append(item)
+  const byDigest = new Map(packages.map(p => [p.digest, p]))
+  const rows = tab === 'reports'
+    ? reports.sort((a,b) => b.created - a.created).map(report => ({plugin:byDigest.get(report.digest), report}))
+    : packages.filter(plugin => plugin.stats.review === tab).map(plugin => ({plugin}))
+  function draw() {
+    const q = input.value.trim().toLowerCase()
+    const items = []
+    for (const {plugin, report} of rows) {
+      const data = [plugin.id, 'v' + plugin.version, plugin.publication.author.name, plugin.publisher, plugin.digest,
+        report?.reporter, report?.reason, report?.id]
+      if (!data.join(' ').toLowerCase().includes(q)) continue
+      const related = reports.filter(r => r.digest === plugin.digest)
+      const header = releaseHeader(plugin)
+      if (!report && related.length) header.append(el('span', 'ui-badge ui-state--warning', '未対応の通報 ' + related.length + ' 件'))
+      const controls = el('div', 'layout-cluster gap-half',
+        button(tab === 'pending' ? '審査する' : '審査内容を見る', () => moderatePlugin(plugin, related), tab === 'pending' ? 'primary' : 'secondary'))
+      if (report) controls.append(button('対応済みにする', () => resolveReport(plugin, report), 'primary'))
+      items.push(el('article', 'ui-panel layout-stack review-row', header,
+        report ? reportDetails(report) : el('p', '', plugin.publication.description),
+        el('div', 'layout-cluster x-between review-controls', publisherInfo(plugin), controls)))
+    }
+    count.textContent = items.length + ' / ' + rows.length + ' 件'
+    if (!items.length) {
+      const empty = el('div', 'ui-panel layout-stack', q ? '検索条件に一致する項目はありません。' : labels[tab] + 'の項目はありません。')
+      if (q) empty.append(button('検索を解除', () => { input.value = ''; draw(); input.focus() }, 'quiet'))
+      items.push(empty)
+    }
+    list.replaceChildren(...items)
   }
-  if (!rows.length) list.append(el('p', 'ui-panel', '該当する項目はありません。'))
-  section.replaceChildren(tabs, list)
+  input.oninput = draw
+  draw()
+  section.replaceChildren(el('small', '', 'レジストリ全体が対象です。審査結果はバージョンごとに適用されます。'),
+    tabs, el('div', 'layout-cluster x-between gap-half review-search', input, count), list)
   section.hidden = false
 }
 
@@ -1521,43 +1606,66 @@ function render() {
   const query = search.value.trim().toLowerCase()
   const matches = plugin => [plugin.id, plugin.description, plugin.publisher, plugin.publication?.description, plugin.publication?.author.name, ...plugin.commands.map(c => '/' + c.name), ...(plugin.provides ?? []).flatMap(op => [op.name, op.implements ?? ''])]
     .some(value => value?.toLowerCase().includes(query))
-  const all = registryPage ? packages : installed
-  const byId = new Map(installed.map(plugin => [plugin.id, plugin]))
-  const matchesFilters = plugin => {
-    if (!matches(plugin)) return false
-    if (apiFilter.value && !providedApis(plugin).includes(apiFilter.value)) return false
-    if (!filter.value) return true
-    if (!registryPage) return plugin.enabled === (filter.value === 'enabled')
-    const current = byId.get(plugin.id)
-    return filter.value === 'new' ? !current : current?.digest === plugin.digest
-  }
-  const items = all.filter(plugin => (!registryPage || listed(plugin)) && matchesFilters(plugin))
+  const matchesFilters = plugin => matches(plugin) && (!apiFilter.value || providedApis(plugin).includes(apiFilter.value))
+  let count
+  let pending = false
   if (registryPage) {
+    const installedOnly = filter.value === 'installed'
+    const updates = filter.value === 'updates'
+    const onlyNew = filter.value === 'new'
+    const current = new Map(installed.map(p => [p.id, p]))
     const groups = new Map()
-    for (const plugin of items) {
+    for (const plugin of packages) {
+      const existing = current.get(plugin.id)
+      if (installedOnly && existing?.digest !== plugin.digest) continue
+      if (updates && !plugin.update) continue
+      if (onlyNew && existing) continue
+      if (!installedOnly && !listed(plugin)) {
+        if (!updates && plugin.stats.review === 'pending' && matchesFilters(plugin)) pending = true
+        continue
+      }
+      // Pick the newest visible release before searching. Older versions belong to All.
+      if (onlyNew && groups.has(plugin.id)) continue
       if (!groups.has(plugin.id)) groups.set(plugin.id, [])
-      // Registry order is newest first. The All view keeps the full version picker.
-      const versions = groups.get(plugin.id)
-      if (filter.value !== 'new' || !versions.length) versions.push(plugin)
+      groups.get(plugin.id).push(plugin)
     }
-    $('#result-count').textContent = groups.size + ' 件'
-    $('#review-note').textContent = $('#pending').checked ? '未審査のバージョンも表示しています。' : '審査済みのバージョンのみ表示しています。'
-    $('#results').replaceChildren(...[...groups.values()].map(registryItem))
+    const cards = [...groups.values()].map(versions => versions.filter(matchesFilters))
+      .filter(versions => versions.length).map(registryItem)
+    if (installedOnly && $('#provider-search').hidden) {
+      for (const plugin of installed) {
+        if (!groups.has(plugin.id) && matchesFilters(plugin)) {
+          cards.push(el('article', 'ui-panel registry-item',
+            el('div', 'layout-cluster x-between', el('strong', '', plugin.id), el('small', '', 'v' + plugin.version)),
+            el('small', '', sourceLabel(plugin)), el('p', '', plugin.description), manageLink(plugin)))
+        }
+      }
+    }
+    count = cards.length
+    $('#result-count').textContent = count + ' 件'
+    $('#pending').parentElement.hidden = installedOnly || updates
+    $('#review-note').textContent = installedOnly ? '無効なものも含め、現在導入しているバージョンを表示します。'
+      : updates ? '現在の連携を保ったまま更新できる、審査済みの最新安定バージョンです。'
+      : $('#pending').checked ? '未審査のバージョンも表示しています。' : '審査済みのバージョンのみ表示しています。'
+    $('#results').replaceChildren(...cards)
   } else {
+    const items = installed.filter(p => matchesFilters(p) && (!filter.value || p.enabled === (filter.value === 'enabled')))
+    count = items.length
     const labels = ['プラグイン名', 'コマンド', '状態', ''].map(label => el('span', '', label))
     const header = el('div', 'plugin-row plugin-head', ...labels)
     $('#installed').replaceChildren(...(items.length ? [header, ...items.map(installedRow)] : []))
   }
   const empty = $('#empty')
-  empty.hidden = items.length > 0
-  if (items.length) return
-  if (registryPage && !$('#pending').checked && all.some(p => p.stats.review === 'pending' && matchesFilters(p))) {
+  empty.hidden = count > 0
+  if (count) return
+  if (pending) {
     empty.replaceChildren('審査済みの候補はありません。', button('未審査も表示', () => {
       $('#pending').checked = true
       $('#pending').onchange()
     }))
-  } else if (all.length) {
-    empty.replaceChildren('条件に合うプラグインがありません。', button('絞り込みを解除', () => {
+  } else if (filter.value || query || apiFilter.value) {
+    const message = registryPage && filter.value === 'updates' && !query && !apiFilter.value
+      ? '更新できるプラグインはありません。' : '条件に合うプラグインがありません。'
+    empty.replaceChildren(message, button('絞り込みを解除', () => {
       search.value = filter.value = apiFilter.value = ''
       render()
       search.focus()
@@ -1584,10 +1692,10 @@ function showRegistration(state) {
   const messages = []
   if (retrying) messages.push(retrying + ' の Discord 登録に失敗しました。自動で再試行します。')
   if (pending) messages.push('Discord と同期中　' + pending)
-  if (pluginId && names('ready')) messages.push('Discord 登録済み　' + names('ready'))
-  notice.hidden = !messages.length
-  notice.className = retrying ? 'ui-alert ui-state--warning' : ''
-  notice.replaceChildren(...messages.map(text => el('div', '', text)))
+  const message = messages.join('\n')
+  if (!message && notice.dataset.sync) feedback(notice, 'Discord との同期が完了しました。')
+  if (message && notice.dataset.sync !== message) toast(notice, message, retrying ? 'warning' : 'accent')
+  notice.dataset.sync = message
   if (pending || retrying) {
     const check = async () => {
       try {
@@ -1610,7 +1718,8 @@ function showRegistration(state) {
 
 async function loadGuild() {
   clearTimeout(syncTimer)
-  $('#discord-status').hidden = true
+  toast($('#discord-status'), '')
+  delete $('#discord-status').dataset.sync
   workspace.inert = true
   $('#error').hidden = true
   upload.disabled = true
@@ -1620,11 +1729,13 @@ async function loadGuild() {
       await loadRegistry()
       if (moderation) await showModeration()
       else {
+        updateApiFilter()
         render()
         $('#catalog').hidden = false
       }
       return
     }
+    if (registryPage) await loadRegistry()
     const state = await api(base())
     for (const [id, label] of Object.entries(state.operations ?? {})) operations.set(id, {label: '公式 API 送信', description: label})
     installed = state.plugins
@@ -1640,7 +1751,7 @@ async function loadGuild() {
     }
     upload.disabled = false
     if (registryPage) {
-      if (!packages) await loadRegistry()
+      if ($('#provider-search').hidden) updateApiFilter()
     } else {
       const enabled = installed.filter(p => p.enabled)
       $('#count').textContent = installed.length
@@ -1651,7 +1762,7 @@ async function loadGuild() {
     render()
     $('#catalog').hidden = false
   } catch (error) {
-    $('#summary').hidden = $('#catalog').hidden = $('#plugin').hidden = true
+    $('#moderation').hidden = $('#summary').hidden = $('#catalog').hidden = $('#plugin').hidden = true
     if (pluginId) $('#page-actions').replaceChildren()
     $('#error').replaceChildren(error.message, button('再読み込み', loadGuild))
     if (registryPage && new URLSearchParams(location.search).has('for')) {
@@ -1683,7 +1794,8 @@ function chooseFile() {
 }
 
 async function start() {
-  me = await api('/api/me')
+  const [identity] = await Promise.all([api('/api/me'), stylesReady])
+  me = identity
   if (registryPage || me.admin) {
     session.textContent = 'レジストリの権限を確認しています'
     writable = await api('/api/registry/access')
@@ -1722,6 +1834,7 @@ async function start() {
   $('#user').textContent = me.user
   $('#guild').replaceChildren(guildIdentity(guild), icon('down'))
   $('#guild').onclick = () => chooseGuild(me.guilds)
+  if (moderation) $('#guild').hidden = true
   $('#guild-link').href = '/guilds/' + guild.id
   $('#registry-link').href = $('#browse').href = guild.id ? '/registry?guild=' + guild.id : '/registry'
   $(moderation ? '#moderation-link' : registryPage ? '#registry-link' : '#guild-link').setAttribute('aria-current', 'page')
@@ -1746,10 +1859,10 @@ async function start() {
     $('#section-title').textContent = '公開プラグイン'
     $('#result-count').hidden = false
     search.placeholder = '名前・公開者・API で検索'
-    filter.replaceChildren(new Option('すべて', ''), new Option('未導入', 'new'), new Option('導入済み', 'installed'))
+    filter.replaceChildren(new Option('すべて', ''), new Option('導入済み', 'installed'), new Option('更新可', 'updates'), new Option('未導入', 'new'))
     filter.hidden = !guild.id
   }
-  document.title = $('#page-title').textContent + ' · ' + guild.name + ' · Nelfie'
+  document.title = $('#page-title').textContent + (moderation ? '' : ' · ' + guild.name) + ' · Nelfie'
   search.oninput = filter.onchange = render
   upload.hidden = !me.local || registryPage || Boolean(pluginId)
   upload.onclick = chooseFile
@@ -1760,6 +1873,17 @@ async function start() {
     workspace.hidden = false
   }
 }
+// Show feedback before the server returns the next document, including keyboard navigation.
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[href]')
+  if (!link || link.target || link.hasAttribute('download') || link.origin !== location.origin ||
+      link.hash || event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  if (dialog.open) dialog.close()
+  workspace.hidden = true
+  $('#login').hidden = true
+  session.textContent = 'ページを読み込んでいます'
+  $('#loading').hidden = welcome.hidden = false
+})
 window.addEventListener('pageshow', event => {
   if (event.persisted) location.reload()
 })

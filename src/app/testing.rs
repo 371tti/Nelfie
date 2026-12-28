@@ -90,3 +90,49 @@ pub(super) async fn official(dir: &Path, base: &str, plugins: &[&str]) -> Result
     }
     Ok((app, grants))
 }
+
+#[tokio::test]
+#[ignore = "requires the Rust wasm32-unknown-unknown target"]
+async fn registry_replaces_stale_reviews_without_reenabling_plugins() -> Result<()> {
+    use crate::registry::{Offer, Profile, Publication, Review};
+    use axum::{Router, routing::get};
+    let dir = tempfile::tempdir()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let router = Router::new().route("/v1/operations", get(async || "{}"));
+        axum::serve(listener, router).await.unwrap();
+    });
+    let (app, _) = official(dir.path(), &url, &["poll"]).await?;
+    let origin = "https://registry.example/";
+    let current = || Ok::<_, anyhow::Error>(app.view(42)?.plugins.pop().unwrap());
+    let plugin = current()?;
+    assert!(plugin.enabled);
+    let mut offer = Offer {
+        listing: plugin.listing,
+        publisher: "dev".into(),
+        publication: Publication {
+            github: "https://github.com/dev/test".into(),
+            description: "poll".into(),
+            author: Profile {
+                id: "dev".into(),
+                name: "dev".into(),
+                avatar: None,
+            },
+        },
+        stats: Default::default(),
+    };
+    for (review, expected) in [
+        (Review::Pending, policy::Availability::PendingReview),
+        (Review::Approved, policy::Availability::Available),
+        (Review::Rejected, policy::Availability::Rejected),
+    ] {
+        offer.stats.review = review;
+        app.sync_reviews(origin, std::slice::from_ref(&offer))?;
+        let plugin = current()?;
+        assert!(!plugin.enabled);
+        assert!(plugin.availability == expected);
+        assert_eq!(plugin.listing.digest, offer.listing.digest);
+    }
+    Ok(())
+}

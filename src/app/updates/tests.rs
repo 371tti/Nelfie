@@ -134,12 +134,20 @@ async fn upgrade_caller_and_provider_together() -> Result<()> {
             })
             .collect()
     };
+    // A one-sided upgrade breaks the API. The catalog must agree with the full plan.
+    assert!(app.update_digests(42, origin, &offers[..1])?.is_empty());
+    assert_eq!(app.update_digests(42, origin, &offers)?.len(), 2);
+    assert!(
+        app.update_digests(42, "https://other.example/", &offers)?
+            .is_empty()
+    );
     let mut partial = plan("reader")?;
     assert_eq!(partial.len(), 2);
     partial.retain(|(item, _)| item.selection.id == "reader");
     assert!(app.update(42, &revision, origin.into(), partial).is_err());
     assert_eq!(app.view(42)?.revision, revision);
     app.update(42, &revision, origin.into(), plan("source")?)?;
+    assert!(app.update_digests(42, origin, &offers)?.is_empty());
     drop(app);
     let app = open()?;
     let revision = app.view(42)?.revision;

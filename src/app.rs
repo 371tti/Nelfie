@@ -100,6 +100,13 @@ impl Installed {
             &self.saved.digest,
         )
     }
+    fn disable(&mut self) {
+        self.revision = revision();
+        self.saved.enabled = false;
+        self.saved.pending.clear();
+        self.saved.records.clear_watches();
+    }
+
     fn check_grants(&self) -> Result<()> {
         let required = policy::required(&self.package.manifest);
         ensure!(
@@ -453,8 +460,7 @@ impl App {
                 if plugin.saved.enabled
                     && plugin.availability(&self.0.host) != Availability::Available
                 {
-                    plugin.saved.enabled = false;
-                    plugin.saved.pending.clear();
+                    plugin.disable();
                     revoked = true;
                 }
                 if plugin.saved.enabled {
@@ -608,39 +614,39 @@ impl App {
         policy::availability(&self.0.host, source, &listing.manifest, &listing.digest)
     }
 
-    pub(crate) fn approved(&self, source: &Source, digest: &str) -> bool {
-        self.0
-            .host
-            .official
-            .as_ref()
-            .is_some_and(|h| h.decision(source, digest) == Some(true))
+    pub(crate) fn official_host(&self) -> bool {
+        self.0.host.official.is_some()
     }
 
-    pub(crate) fn review(
+    pub(crate) fn sync_reviews(
         &self,
-        source: &Source,
-        digest: &str,
-        review: crate::registry::Review,
+        origin: &str,
+        offers: &[crate::registry::Offer],
     ) -> Result<()> {
-        if let Some(host) = &self.0.host.official {
-            host.review(source, digest, review)?;
-        }
-        if review == crate::registry::Review::Approved {
+        let Some(host) = &self.0.host.official else {
             return Ok(());
-        }
-        for guild in self.guilds() {
-            let Ok(state) = self.guild(guild) else {
+        };
+        // Serialize with loading a guild so that it cannot miss a revocation.
+        let _loading = self.0.packages.lock();
+        host.sync_reviews(origin, offers)?;
+        for id in self.guilds() {
+            let Ok(mut current) = self.guild(id) else {
                 continue;
             };
-            let target = state.plugins.iter().find(|(_, p)| {
-                p.saved.enabled
-                    && p.saved.source.as_ref() == Some(source)
-                    && p.saved.digest == digest
-            });
-            if let Some((id, _)) = target {
-                let (expected, id) = (state.revision.clone(), id.clone());
-                drop(state);
-                self.change(guild, &expected, &id, Change::Disable)?;
+            let mut next = None;
+            for (key, plugin) in &current.plugins {
+                if plugin.saved.enabled
+                    && plugin.availability(&self.0.host) != Availability::Available
+                {
+                    next.get_or_insert_with(|| current.clone())
+                        .plugins
+                        .get_mut(key)
+                        .unwrap()
+                        .disable();
+                }
+            }
+            if let Some(next) = next {
+                self.commit_edit(id, &mut current, next)?;
             }
         }
         Ok(())
@@ -663,7 +669,11 @@ impl App {
         );
         let mut next = current.clone();
         change(&mut next)?;
-        next.reconcile(Some(&current))?;
+        self.commit_edit(id, &mut current, next)
+    }
+
+    fn commit_edit(&self, id: u64, current: &mut Guild, mut next: Guild) -> Result<()> {
+        next.reconcile(Some(current))?;
         next.prune_apis();
         next.commit(&self.0.storage, id)?;
         next.revision = revision();
@@ -693,6 +703,8 @@ impl App {
         let mut plugin = self.prepare(bytes, delivery, aliases, providers)?;
         let id = plugin.package.manifest.id.clone();
         self.edit(guild, expected, |next| {
+            // Review may have changed while the package was compiling.
+            plugin.check_host(&self.0.host)?;
             if let Some(old) = next.plugins.get(&id) {
                 plugin.upgrade_from(old, &self.0.storage, guild)?;
             }
@@ -758,7 +770,6 @@ impl App {
             records: Default::default(),
         };
         let plugin = Installed::new(package, saved)?;
-        plugin.check_host(&self.0.host)?;
         plugin.check_grants()?;
         Ok(plugin)
     }
@@ -778,11 +789,7 @@ impl App {
                         }
                     }
                 }
-                Change::Disable => {
-                    plugin.saved.enabled = false;
-                    plugin.saved.pending.clear();
-                    plugin.saved.records.clear_watches();
-                }
+                Change::Disable => plugin.disable(),
                 Change::Enable => {
                     plugin.check_host(&self.0.host)?;
                     plugin

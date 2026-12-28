@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub(crate) const MAX_UPDATES: usize = 8;
+const MAX_ATTEMPTS: usize = 256;
 
 #[derive(Serialize)]
 pub(crate) struct Planned {
@@ -71,13 +72,55 @@ fn bindings(old: &Installed, new: &Manifest) -> Option<Values> {
 
 type Set<'a> = BTreeMap<String, (&'a Offer, Values)>;
 
-struct Planner<'a> {
-    guild: &'a Guild,
+struct Planner<'g, 'a> {
+    guild: &'g Guild,
     candidates: BTreeMap<String, Vec<&'a Offer>>,
     remaining: usize,
 }
 
-impl<'a> Planner<'a> {
+impl<'g, 'a> Planner<'g, 'a> {
+    fn new(
+        state: &'g Guild,
+        origin: &str,
+        offers: impl IntoIterator<Item = &'a Offer>,
+        pinned: Option<(&str, &str)>,
+    ) -> Self {
+        let mut planner = Planner {
+            guild: state,
+            candidates: BTreeMap::new(),
+            remaining: MAX_ATTEMPTS,
+        };
+        for offer in offers {
+            let m = &offer.listing.manifest;
+            let Some(old) = state.plugins.get(&m.id) else {
+                continue;
+            };
+            if !old
+                .saved
+                .source
+                .as_ref()
+                .is_some_and(|s| s.registry == origin && s.publisher == offer.publisher)
+                || !m
+                    .version
+                    .cmp_precedence(&old.package.manifest.version)
+                    .is_gt()
+                || pinned.is_some_and(|(id, digest)| id == m.id && digest != offer.listing.digest)
+                || (!m.version.pre.is_empty() && pinned.is_none_or(|(id, _)| id != m.id))
+            {
+                continue;
+            }
+            planner
+                .candidates
+                .entry(m.id.clone())
+                .or_default()
+                .push(offer);
+        }
+        for candidates in planner.candidates.values_mut() {
+            candidates.sort_by(|a, b| b.listing.manifest.version.cmp(&a.listing.manifest.version));
+        }
+        planner
+    }
+
     // Resolve the first broken edge in either direction. Backtrack when a newer
     // release breaks another caller, including one that is currently disabled.
     fn conflict(&self, chosen: &Set<'_>) -> Option<String> {
@@ -146,6 +189,29 @@ impl<'a> Planner<'a> {
 }
 
 impl App {
+    // Only advertise versions that the same dependency planner can actually select.
+    pub(crate) fn update_digests<'a>(
+        &self,
+        guild: u64,
+        origin: &str,
+        offers: impl IntoIterator<Item = &'a Offer>,
+    ) -> Result<std::collections::HashSet<String>> {
+        let state = self.guild(guild)?;
+        let mut planner = Planner::new(&state, origin, offers, None);
+        let mut digests = std::collections::HashSet::new();
+        for id in state.plugins.keys() {
+            if !planner.candidates.contains_key(id) {
+                continue;
+            }
+            let mut chosen = Set::new();
+            planner.remaining = MAX_ATTEMPTS;
+            if planner.resolve(id, &mut chosen)? {
+                digests.insert(chosen[id].0.listing.digest.clone());
+            }
+        }
+        Ok(digests)
+    }
+
     pub(crate) fn plan_updates(
         &self,
         guild: u64,
@@ -161,45 +227,13 @@ impl App {
             "構成が変更されました。再読み込みしてください。"
         );
         ensure!(state.plugins.contains_key(root), "未導入のプラグインです");
-        let mut planner = Planner {
-            guild: &state,
-            candidates: BTreeMap::new(),
-            remaining: 256,
-        };
-        for offer in offers {
-            let m = &offer.listing.manifest;
-            let Some(old) = state.plugins.get(&m.id) else {
-                continue;
-            };
-            if !old
-                .saved
-                .source
-                .as_ref()
-                .is_some_and(|s| s.registry == origin && s.publisher == offer.publisher)
-                || !m
-                    .version
-                    .cmp_precedence(&old.package.manifest.version)
-                    .is_gt()
-                || (m.id == root && digest.is_some_and(|d| d != offer.listing.digest))
-                || (!m.version.pre.is_empty() && !(m.id == root && digest.is_some()))
-            {
-                continue;
-            }
-            planner
-                .candidates
-                .entry(m.id.clone())
-                .or_default()
-                .push(offer);
-        }
+        let mut planner = Planner::new(&state, origin, offers, digest.map(|d| (root, d)));
         if !planner.candidates.contains_key(root) {
             ensure!(
                 digest.is_none(),
                 "指定された審査済みの更新を利用できません。"
             );
             return Ok(vec![]);
-        }
-        for candidates in planner.candidates.values_mut() {
-            candidates.sort_by(|a, b| b.listing.manifest.version.cmp(&a.listing.manifest.version));
         }
         let mut chosen = Set::new();
         ensure!(
@@ -257,6 +291,7 @@ impl App {
         self.edit(guild, revision, |next| {
             let mut checks = vec![];
             for (id, (mut plugin, bytes, apis, subscriptions)) in prepared {
+                plugin.check_host(&self.0.host)?;
                 let old = next.plugins.get(&id).context("更新対象が未導入です")?;
                 ensure!(
                     plugin

@@ -65,7 +65,7 @@ struct Bot {
     /// 公式運用専用。公式 API の接続先
     #[arg(long)]
     official_api: Option<String>,
-    /// 公式審査済みパッケージの JSON ファイル
+    /// 公式レジストリの審査結果を保存するキャッシュのパス
     #[arg(long)]
     approvals: Option<PathBuf>,
     /// 実際の Discord に接続し、グローバルと対象 Guild のコマンドを一括同期
@@ -115,8 +115,8 @@ async fn main() -> Result<()> {
         "admin_ids に無効な ID があります"
     );
     ensure!(
-        official_api.is_some() == approvals.is_some(),
-        "official_api と approvals は両方指定してください"
+        official_api.is_some() || approvals.is_none(),
+        "approvals には official_api が必要です"
     );
     ensure!(
         official_api.is_none() || (registry.is_some() && !allow_local),
@@ -139,13 +139,26 @@ async fn main() -> Result<()> {
         .as_deref()
         .map(RegistryClient::for_bot)
         .transpose()?;
-    let official = if let (Some(url), Some(path)) = (official_api, approvals) {
+    let official = if let Some(url) = official_api {
+        let path = approvals.unwrap_or_else(|| data.join("approvals.json"));
         let api = nelfie::services::Services::connect(
             &url,
             env::var("NELFIE_OFFICIAL_TOKEN").context("公式 API の資格情報が必要です")?,
         )
         .await?;
-        Some(nelfie::policy::OfficialHost::new(api, &path)?)
+        let registry = registry.as_ref().unwrap();
+        let host = nelfie::policy::OfficialHost::new(api, &path)?;
+        match registry.list("nelfie").await {
+            Ok(offers) => {
+                std::fs::create_dir_all(path.parent().unwrap())?;
+                host.sync_reviews(&registry.origin(), &offers)?;
+            }
+            Err(error) if path.is_file() && error.downcast_ref::<reqwest::Error>().is_some() => {
+                eprintln!("レジストリに接続できないため、直近の審査結果で起動します。{error}")
+            }
+            Err(error) => return Err(error.context("公式レジストリの審査結果を検証できません")),
+        }
+        Some(host)
     } else {
         None
     };

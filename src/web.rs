@@ -142,6 +142,7 @@ async fn guild(State(w): State<Web>, Path(id): Path<u64>) -> Api<Json<GuildView>
 }
 #[derive(Serialize)]
 struct CatalogItem<T> {
+    update: bool,
     budget: crate::resources::Budget,
     #[serde(flatten)]
     package: T,
@@ -149,30 +150,45 @@ struct CatalogItem<T> {
     permissions: policy::Permissions,
 }
 
+impl Web {
+    // Serialize fetching and applying snapshots with moderation writes. A slow
+    // response from before a review must not undo the new decision.
+    async fn fetch_reviews(&self, registry: &RegistryClient, viewer: &str) -> Result<Vec<Offer>> {
+        let offers = registry.list(viewer).await.map_err(|e| {
+            eprintln!("パッケージレジストリの取得に失敗しました。{e:#}");
+            anyhow::anyhow!(
+                "パッケージ一覧を取得できません。導入済みのプラグインは引き続き利用できます。"
+            )
+        })?;
+        if !self.app.official_host() {
+            return Ok(offers);
+        }
+        let app = self.app.clone();
+        let origin = registry.origin();
+        tokio::task::spawn_blocking(move || {
+            app.sync_reviews(&origin, &offers)?;
+            Ok(offers)
+        })
+        .await?
+    }
+}
+
 async fn catalog(w: &Web, user: &Identity) -> Result<Vec<CatalogItem<Offer>>> {
     let Some(registry) = &w.registry else {
         return Ok(Vec::new());
     };
-    let offers = registry.list(&user.profile.id).await.map_err(|e| {
-        eprintln!("パッケージレジストリの取得に失敗しました。{e:#}");
-        anyhow::anyhow!(
-            "パッケージ一覧を取得できません。導入済みのプラグインは引き続き利用できます。"
-        )
-    })?;
-    let catalog = offers
+    let _guard = w.reviews.lock().await;
+    let offers = w.fetch_reviews(registry, &user.profile.id).await?;
+    Ok(offers
         .into_iter()
         .filter(|offer| user.admin || offer.stats.review != Review::Rejected)
-        .map(|mut offer| {
+        .map(|offer| {
             let source = Source {
                 registry: registry.origin(),
                 publisher: offer.publisher.clone(),
             };
-            if offer.stats.review == Review::Pending
-                && w.app.approved(&source, &offer.listing.digest)
-            {
-                offer.stats.review = Review::Approved;
-            }
             CatalogItem {
+                update: false,
                 budget: w.app.budget(&offer.listing.manifest),
                 availability: if offer.stats.review == Review::Rejected {
                     Availability::Rejected
@@ -183,17 +199,44 @@ async fn catalog(w: &Web, user: &Identity) -> Result<Vec<CatalogItem<Offer>>> {
                 package: offer,
             }
         })
-        .collect();
-    Ok(catalog)
+        .collect())
+}
+
+impl CatalogItem<Offer> {
+    fn reviewed(&self) -> bool {
+        self.availability == Availability::Available
+            && self.package.stats.review == Review::Approved
+    }
+}
+
+async fn guild_catalog(w: &Web, user: &Identity, guild: u64) -> Result<Vec<CatalogItem<Offer>>> {
+    let mut items = catalog(w, user).await?;
+    if let Some(registry) = &w.registry {
+        let digests = w.app.update_digests(
+            guild,
+            &registry.origin(),
+            items.iter().filter(|o| o.reviewed()).map(|o| &o.package),
+        )?;
+        for item in &mut items {
+            item.update = digests.contains(&item.package.listing.digest);
+        }
+    }
+    Ok(items)
+}
+
+async fn guild_registry(
+    State(w): State<Web>,
+    Path(guild): Path<u64>,
+    Extension(user): Extension<Identity>,
+) -> Api<Json<Vec<CatalogItem<Offer>>>> {
+    Ok(Json(guild_catalog(&w, &user, guild).await?))
 }
 
 async fn reviewed(w: &Web, user: &Identity) -> Result<Vec<Offer>> {
     Ok(catalog(w, user)
         .await?
         .into_iter()
-        .filter(|o| {
-            o.availability == Availability::Available && o.package.stats.review == Review::Approved
-        })
+        .filter(CatalogItem::reviewed)
         .map(|o| o.package)
         .collect())
 }
@@ -291,7 +334,7 @@ async fn registry_providers(
         return Err(Failure(anyhow::anyhow!("呼び出し元の ID が不正です")));
     }
     search.requirement.validate(&search.id)?;
-    let mut catalog = catalog(&w, &user).await?;
+    let mut catalog = guild_catalog(&w, &user, guild).await?;
     let excluded = w.app.excluded_providers(guild, &search.id)?;
     catalog.retain(|item| {
         let provider = &item.package.listing.manifest;
@@ -355,7 +398,7 @@ async fn community(
             "管理者モードで操作してください",
         ));
     }
-    let registry = w.registry.context("レジストリが未設定です")?;
+    let registry = w.registry.as_ref().context("レジストリが未設定です")?;
     let _lock = if matches!(action, RegistryAction::Review { .. }) {
         Some(w.reviews.lock().await)
     } else {
@@ -370,11 +413,17 @@ async fn community(
             .into_response());
     }
     if let RegistryAction::Review { digest, review } = action {
-        let source = Source {
-            registry: registry.origin(),
-            publisher: data.publisher.context("審査対象が不明です")?,
-        };
-        blocking(move || w.app.review(&source, &digest, review)).await?;
+        let offers = w.fetch_reviews(registry, &user.profile.id).await.context(
+            "審査結果を登録しましたが、Bot への同期が完了していません。再読み込みしてください。",
+        )?;
+        if !offers
+            .iter()
+            .any(|o| o.listing.digest == digest && o.stats.review == review)
+        {
+            return Err(Failure(anyhow::anyhow!(
+                "審査状態が変更されました。再読み込みしてください。"
+            )));
+        }
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     Ok(Json(data).into_response())
@@ -385,6 +434,7 @@ async fn inspect(State(w): State<Web>, bytes: Bytes) -> Api<Json<CatalogItem<Lis
         .compile(move |app| Ok(app.inspect(&bytes)?.listing()))
         .await?;
     Ok(Json(CatalogItem {
+        update: false,
         budget: w.app.budget(&listing.manifest),
         availability: w.app.availability(None, &listing),
         permissions: policy::permissions(&listing.manifest),
@@ -434,6 +484,7 @@ async fn install(
     State(w): State<Web>,
     Path(id): Path<u64>,
     headers: HeaderMap,
+    Extension(user): Extension<Identity>,
     Json(input): Json<Install>,
 ) -> Api<StatusCode> {
     let expected = revision(&headers)?;
@@ -441,6 +492,19 @@ async fn install(
         .registry
         .as_ref()
         .context("パッケージレジストリが設定されていません")?;
+    let selected = &input.selection;
+    if !catalog(&w, &user).await?.iter().any(|item| {
+        let offer = &item.package;
+        item.availability == Availability::Available
+            && offer.publisher == selected.publisher
+            && offer.listing.manifest.id == selected.id
+            && offer.listing.manifest.version == selected.version
+            && offer.listing.digest == selected.digest
+    }) {
+        return Err(Failure(anyhow::anyhow!(
+            "このバージョンを導入できません。最新の審査状態と利用条件を確認してください。"
+        )));
+    }
     let bytes = registry.download(&input.selection).await?;
     let delivery = Delivery::Registry {
         origin: registry.origin(),
@@ -630,11 +694,28 @@ pub fn router(
         compilers: Arc::new(Semaphore::new(2)),
         reviews: Arc::default(),
     };
+    if w.app.official_host()
+        && let Some(client) = w.registry.clone()
+    {
+        let sync = w.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let _guard = sync.reviews.lock().await;
+                if let Err(error) = sync.fetch_reviews(&client, "nelfie").await {
+                    eprintln!("公式レジストリの審査同期に失敗しました。{error:#}");
+                }
+            }
+        });
+    }
     let mut api = Router::new()
         .route("/api/registry", get(registry_list))
         .route("/api/registry/access", get(registry_access))
         .route("/api/registry/community", post(community))
-        .route("/api/guilds/{guild}/registry", post(registry_providers))
+        .route(
+            "/api/guilds/{guild}/registry",
+            get(guild_registry).post(registry_providers),
+        )
         .route("/api/guilds/{guild}", get(guild))
         .route("/api/guilds/{guild}/run", post(run))
         .route("/api/guilds/{guild}/providers", post(candidates))
