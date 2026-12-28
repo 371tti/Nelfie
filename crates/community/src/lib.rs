@@ -44,21 +44,21 @@ pub fn restricted(ctx: &Context) -> Result<bool, String> {
 
 pub fn denied() -> Reply {
     info(
-        "Permission Required",
+        "管理権限が必要です",
         "作成者かチャンネルの管理権限を持つ人が操作できます。",
     )
 }
 
 pub fn expired() -> Reply {
     info(
-        "Registration Closed",
+        "受付は終了しました",
         "このボタンは現在の募集には使えません。最新の投稿をご確認ください。",
     )
 }
 
 pub fn full() -> Reply {
     info(
-        "Participant Limit Reached",
+        "参加人数が上限に達しました",
         format!("1 件につき {LIMIT} 人まで登録できます。"),
     )
 }

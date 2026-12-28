@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(
             detect(&app, &long).await?,
             [
-                "Senryu Detected  ·  5-7-5\n**寝る前に**\n　**動画をひとつ**\n　　**もう朝だ**\nReading　ねるまえに　どうがをひとつ　もうあさだ"
+                "川柳を検知！　五・七・五\n**寝る前に**\n　**動画をひとつ**\n　　**もう朝だ**\n読み　ねるまえに　どうがをひとつ　もうあさだ"
             ]
         );
         // Simultaneous posts during a quiet period must both be recorded.
@@ -231,6 +231,13 @@ mod tests {
                 .is_empty()
         );
         assert!(detect(&app, "🍅トマト🍅").await?.is_empty());
+        // The quiet period suppresses the reply, but both plugins must still record matches.
+        assert!(
+            detect(&app, "スポーツジム車で行ってチャリをこぐ")
+                .await?
+                .is_empty()
+        );
+        assert!(detect(&app, "これはｼﾝﾌﾞﾝｼだよ").await?.is_empty());
         drop(app);
         let app = open(dir.path())?;
         let Reply::Embed { embed, .. } = run(&app, "kaibun list", false).await? else {
@@ -238,7 +245,7 @@ mod tests {
         };
         assert_eq!(
             crate::embed_text(&embed),
-            "Palindrome History  ·  1 / 1\n<@9>\n「トマト」\n\n<@9>\n「竹やぶ焼けた」\n\n<@9>\n「しんぶんし」"
+            "回文の記録　1 / 1\n<@9>\n「シンブンシ」\n\n<@9>\n「トマト」\n\n<@9>\n「竹やぶ焼けた」\n\n<@9>\n「しんぶんし」"
         );
         let Reply::Embed { embed, .. } =
             run_in(&app, 5, "kaibun list", false, Values::new()).await?
@@ -251,13 +258,14 @@ mod tests {
         };
         let history = crate::embed_text(&embed);
         for entry in [
+            "<@9>\n「スポーツジム\n車で行って\nチャリをこぐ」",
             "<@9>\n「寝る前に\n動画をひとつ\nもう朝だ」",
             "<@10>\n「会議中\n猫が画面に\n入ってく」",
             "<@11>\n「古池や\n蛙飛びこむ\n水の音」",
         ] {
             assert!(history.contains(entry), "{history}");
         }
-        assert_eq!(history.matches("<@").count(), 3);
+        assert_eq!(history.matches("<@").count(), 4);
         let Reply::Embed { embed, .. } =
             run_in(&app, 5, "senryu list", false, Values::new()).await?
         else {
@@ -295,7 +303,7 @@ mod tests {
         assert_eq!(
             detect(&app, tanka).await?,
             [
-                "Tanka Detected  ·  5-7-5-7-7\n**会議中**\n　**猫が画面に**\n　　**入ってく**\n　　　**みんなの顔が**\n　　　　**笑顔に変わる**\nReading　かいぎちゅう　ねこががめんに　はいってく　みんなのかおが　えがおにかわる"
+                "短歌を検知！　五・七・五・七・七\n**会議中**\n　**猫が画面に**\n　　**入ってく**\n　　　**みんなの顔が**\n　　　　**笑顔に変わる**\n読み　かいぎちゅう　ねこががめんに　はいってく　みんなのかおが　えがおにかわる"
             ]
         );
         Ok(())

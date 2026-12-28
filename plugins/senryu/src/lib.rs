@@ -1,13 +1,13 @@
-use nelfie_kotoba::{Reading, kanji};
+use nelfie_kotoba::{Reading, kanji, katakana};
 use nelfie_sdk::Embed;
 
 const GREEN: u32 = 0x439784;
 
 fn poem(lines: &[(&str, &str)]) -> Embed {
     let (title, color) = if lines.len() == 3 {
-        ("Senryu Detected  ·  5-7-5", GREEN)
+        ("川柳を検知！　五・七・五", GREEN)
     } else {
-        ("Tanka Detected  ·  5-7-5-7-7", 0x9869ae)
+        ("短歌を検知！　五・七・五・七・七", 0x9869ae)
     };
     let verse = lines
         .iter()
@@ -18,7 +18,7 @@ fn poem(lines: &[(&str, &str)]) -> Embed {
     let kana = lines.iter().map(|(_, k)| *k).collect::<Vec<_>>().join("　");
     Embed::new(title)
         .description(verse)
-        .field("Reading", kana, false)
+        .field("読み", kana, false)
         .color(color)
 }
 
@@ -32,6 +32,9 @@ fn cut_score(read: &Reading, at: usize) -> i32 {
     let (right, _) = read.slice(at, read.count()).unwrap();
     if right.starts_with("って") || right.starts_with("です") || left.ends_with('だ') {
         return 5;
+    }
+    if right.starts_with(katakana) {
+        return if left.ends_with(katakana) { -8 } else { 3 };
     }
     if read.inside_word(at) {
         return -14;
@@ -51,39 +54,86 @@ fn cut_score(read: &Reading, at: usize) -> i32 {
     0
 }
 
+// Work backwards from the end of the meter. Keep only the best continuation
+// per position, even for long posts made entirely of flexible sounds.
+#[derive(Clone, Copy)]
+struct Meter<const N: usize> {
+    score: i32,
+    lengths: [usize; N],
+}
+
+fn meters<const N: usize>(
+    read: &Reading,
+    scores: &[i32],
+    pattern: [usize; N],
+) -> Vec<Option<Meter<N>>> {
+    let mut paths = vec![
+        Some(Meter {
+            score: 0,
+            lengths: [0; N]
+        });
+        read.count() + 1
+    ];
+    for (index, target) in pattern.into_iter().enumerate().rev() {
+        for start in 0..=read.count() {
+            paths[start] = read
+                .line_lengths(start, target)
+                .filter_map(|len| {
+                    let end = start + len;
+                    let mut path = paths[end]?;
+                    path.lengths[index] = len;
+                    path.score += scores[end] - 5 * len.abs_diff(target) as i32;
+                    Some(path)
+                })
+                .max_by_key(|path| path.score);
+        }
+    }
+    paths
+}
+
 fn find(text: &str, tanka: bool, automatic: bool) -> Option<(String, Embed)> {
     let mut best = None;
     let mut best_score = i32::MIN;
     for read in Reading::phrases(text) {
-        if read.count() < 17 {
+        let range = read.counts(0, read.count()).unwrap();
+        if *range.end() < 17 {
             continue;
         }
-        for start in 0..=read.count() - 17 {
-            let Some(short) = read.lines(start, &[5, 7, 5]) else {
+        let scores: Vec<_> = (0..=read.count())
+            .map(|i| {
+                if read.slice(0, i).is_some() {
+                    cut_score(&read, i)
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let long = ((tanka && *range.end() >= 31) || range.contains(&31))
+            .then(|| meters(&read, &scores, [5, 7, 5, 7, 7]));
+        for (start, short) in meters(&read, &scores, [5, 7, 5]).into_iter().enumerate() {
+            let Some(short) = short else { continue };
+            let Some(three) = read.lines(start, &short.lengths) else {
                 continue;
             };
-            let base = cut_score(&read, start)
-                + cut_score(&read, start + 5)
-                + cut_score(&read, start + 12);
-            let mut score = base + cut_score(&read, start + 17);
-            let mut lines = &short[..];
-            let mut end = start + 17;
-            let long;
-            if start + 31 <= read.count() && (tanka || (start == 0 && read.count() == 31)) {
-                long = read.lines(start, &[5, 7, 5, 7, 7]);
-                if let Some(verse) = &long {
-                    let extra = cut_score(&read, start + 24) + cut_score(&read, start + 31);
-                    if extra > 0 {
-                        // Leave other candidates in the same sentence eligible.
-                        if !tanka {
-                            continue;
-                        }
-                        score += extra;
-                        lines = verse;
-                        end = start + 31;
-                    }
+            let mut lines = &three[..];
+            let mut score = short.score;
+            let mut end = start + short.lengths.iter().sum::<usize>();
+            let five;
+            if let Some(path) = long.as_ref().and_then(|paths| paths[start])
+                && path.score > score
+                && let Some(candidate) = read.lines(start, &path.lengths)
+            {
+                let last = start + path.lengths.iter().sum::<usize>();
+                if tanka {
+                    five = candidate;
+                    lines = &five;
+                    score = path.score;
+                    end = last;
+                } else if start == 0 && last == read.count() {
+                    continue;
                 }
             }
+            score += scores[start];
             if score <= best_score || (score < 0 && read.count() != end - start) {
                 continue;
             }
@@ -125,10 +175,21 @@ fn feedback(read: &Reading) -> Embed {
             n - goal
         )
     };
-    let mut card = Embed::new(format!("Mora Count  ·  {n}"))
+    let range = read.counts(0, n).unwrap();
+    let (title, tip) = if range.start() != range.end() {
+        (
+            format!("音数を確認　{}〜{}音", range.start(), range.end()),
+            format!(
+                "標準の読みは **{n}音**。長音や拗音の数え方を変えても、句切れが{form}に合いませんでした。"
+            ),
+        )
+    } else {
+        (format!("音数を確認　{n}音"), tip)
+    };
+    let mut card = Embed::new(title)
         .description(tip)
         .color(0xd19c52)
-        .field("Reading", &read.kana, false);
+        .field("読み", &read.kana, false);
     if !read.breaks.is_empty() {
         let mut prev = 0;
         let counts = read
@@ -137,13 +198,17 @@ fn feedback(read: &Reading) -> Embed {
             .copied()
             .chain([n])
             .map(|i| {
-                let size = i - prev;
+                let range = read.counts(prev, i).unwrap();
                 prev = i;
-                size.to_string()
+                if range.start() == range.end() {
+                    range.start().to_string()
+                } else {
+                    format!("{}〜{}", range.start(), range.end())
+                }
             })
             .collect::<Vec<_>>()
             .join(" ・ ");
-        card = card.field("Morae per Phrase", counts, false);
+        card = card.field("句ごとの音数", counts, false);
     }
     card
 }
@@ -167,7 +232,7 @@ mod commands {
             return card;
         }
         if text.chars().nth(96).is_some() {
-            return Embed::new("No Verse Found")
+            return Embed::new("句が見つかりませんでした")
                 .description("音数を確認するには、調べたい部分を96文字以内で入力してください。");
         }
         Reading::parse(&text).map_or_else(words::unreadable, |read| super::feedback(&read))
@@ -184,7 +249,7 @@ mod commands {
         let Some(text) = &ctx.message else {
             return words::watch(
                 ctx,
-                "Senryu",
+                "川柳・短歌",
                 Some(
                     "このチャンネルで見つけた句と発言者の ID を直近100件まで保存します。/senryu list で見返せます。自動返信は15秒に1回までです。",
                 ),
@@ -208,13 +273,13 @@ mod commands {
         ctx: &Context,
         #[arg("ページ番号（1から）", min = 1, max = 20)] page: Option<i64>,
     ) -> Result<Embed, String> {
-        words::list(ctx, page, "Verse History", "句", super::GREEN)
+        words::list(ctx, page, "川柳と短歌の記録", "句", super::GREEN)
     }
 
     /// このチャンネルの川柳・短歌の自動検知を停止します（管理者用）。
     #[command(path = "senryu disable", uses = "discord.messages.watch")]
     fn disable(ctx: &Context) -> Result<Reply, String> {
-        words::watch(ctx, "Senryu", None)
+        words::watch(ctx, "川柳・短歌", None)
     }
 
     /// このチャンネルで川柳を検知しているか確認します。
@@ -222,7 +287,7 @@ mod commands {
     fn status(ctx: &Context) -> Result<Embed, String> {
         words::status(
             ctx,
-            "Senryu",
+            "川柳・短歌",
             "/senryu check text:寝る前に 動画をひとつ もう朝だ",
         )
     }
@@ -235,6 +300,34 @@ mod tests {
     #[test]
     fn ranks_embedded_verses_without_requiring_a_quotation_or_sentence_ending() {
         for (input, expected) in [
+            (
+                "これはスポーツジム車で行ってチャリをこぐってこと",
+                "スポーツジム\n車で行って\nチャリをこぐ",
+            ),
+            (
+                "ぎゅうにゅう 飲んで一息 もう朝だ",
+                "ぎゅうにゅう\n飲んで一息\nもう朝だ",
+            ),
+            (
+                "ぎゃくてん 動画をひとつ もう朝だ",
+                "ぎゃくてん\n動画をひとつ\nもう朝だ",
+            ),
+            (
+                "ｷｬﾝﾌﾟで どうがをひとつ もうあさだ",
+                "キャンプで\nどうがをひとつ\nもうあさだ",
+            ),
+            (
+                "スポーツジム車で行ってチャリをこぐ",
+                "スポーツジム\n車で行って\nチャリをこぐ",
+            ),
+            (
+                "ﾈﾙﾏｴﾆﾄﾞｳｶﾞｦﾋﾄﾂﾓｳｱｻﾀﾞ",
+                "ネルマエニ\nドウガヲヒトツ\nモウアサダ",
+            ),
+            (
+                "チョコレート今日は食べるよ寝る前に",
+                "チョコレート\n今日は食べるよ\n寝る前に",
+            ),
             (
                 "この前は寝る前に動画をひとつもう朝だけどいいと思う",
                 "寝る前に\n動画をひとつ\nもう朝だ",

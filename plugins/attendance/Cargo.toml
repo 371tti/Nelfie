@@ -1,6 +1,6 @@
 [package]
 name = "attendance"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "イベントの出欠をボタンで集めます。定員とキャンセル待ち、参加者一覧に対応します。"
 

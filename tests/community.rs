@@ -102,7 +102,7 @@ async fn poll_votes_survive_restart_and_do_not_cross_channels_or_rounds() -> Res
         run(&app, 3, 11, "poll close", &[])
             .await?
             .text
-            .contains("Permission Required")
+            .contains("管理権限が必要です")
     );
     assert!(
         run(&app, 3, 12, "poll results", &[])
@@ -127,7 +127,7 @@ async fn poll_votes_survive_restart_and_do_not_cross_channels_or_rounds() -> Res
     assert!(
         click(&app, 21, &start.buttons[2])
             .await?
-            .contains("Registration Closed")
+            .contains("受付は終了しました")
     );
     assert!(
         run(&app, 3, 11, "poll results", &[])
@@ -153,29 +153,29 @@ async fn giveaway_rejects_early_draw_and_duplicate_entries() -> Result<()> {
     assert_eq!(card.buttons.len(), 3, "{}", card.text);
     let join = &card.buttons[0];
     click(&app, 3, join).await?;
-    assert!(click(&app, 3, join).await?.contains("Already Entered"));
+    assert!(click(&app, 3, join).await?.contains("すでに応募しています"));
     click(&app, 4, join).await?;
     click(&app, 4, &card.buttons[1]).await?;
     assert!(
         run(&app, 4, 11, "giveaway draw", &[])
             .await?
             .text
-            .contains("Giveaway Still Open")
+            .contains("まだ応募を受け付けています")
     );
     assert!(
         run(&app, 4, 11, "giveaway cancel", &[])
             .await?
             .text
-            .contains("Permission Required")
+            .contains("管理権限が必要です")
     );
     assert!(
         run(&app, 4, 11, "giveaway status", &[])
             .await?
             .text
-            .contains("Entrants　1 人")
+            .contains("応募人数　1 人")
     );
     run(&app, 1, 11, "giveaway cancel", &[]).await?;
-    assert!(click(&app, 4, join).await?.contains("Registration Closed"));
+    assert!(click(&app, 4, join).await?.contains("受付は終了しました"));
     Ok(())
 }
 
@@ -222,7 +222,7 @@ async fn attendance_keeps_queue_order_on_repeats_and_promotes_on_change() -> Res
     assert!(
         click(&app, 22, &event.buttons[3])
             .await?
-            .contains("Registration Closed")
+            .contains("受付は終了しました")
     );
     Ok(())
 }

@@ -612,7 +612,7 @@ async fn quiz_controls_require_consent_and_bind_the_answer_to_the_original_reque
             .is_err()
     );
     assert!(
-        matches!(app.interact(7,Discord(42),next,None).await?,Reply::Buttons{content,..} if content.contains("再起動後  ·  Question 2"))
+        matches!(app.interact(7,Discord(42),next,None).await?,Reply::Buttons{content,..} if content.contains("再起動後  ·  第2問"))
     );
     assert!(matches!(
         app.interact(7, Discord(42), answer, None).await?,

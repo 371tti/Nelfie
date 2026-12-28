@@ -13,11 +13,15 @@ mod dictionary;
 use unicode_general_category::get_general_category;
 use unicode_normalization::UnicodeNormalization;
 
-fn small(c: char) -> bool {
+pub fn small(c: char) -> bool {
     matches!(
         c,
         'ゃ' | 'ゅ' | 'ょ' | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゎ'
     )
+}
+
+pub fn katakana(c: char) -> bool {
+    matches!(c, 'ァ'..='ヶ' | 'ー')
 }
 
 fn hiragana(c: char) -> char {
@@ -67,16 +71,25 @@ enum Gap {
     Quote,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct Cut {
+    surface: usize,
+    kana: usize,
+    minimum: usize,
+    maximum: usize,
+}
+
 #[derive(Debug)]
 pub struct Reading {
     pub surface: String,
     pub kana: String,
-    // Indexed by mora, with no cut inside a dictionary entry or katakana word.
-    cuts: Vec<Option<(usize, usize)>>,
+    // Indexed by mora, with no cut inside a dictionary entry or contracted sound.
+    cuts: Vec<Option<Cut>>,
     pub breaks: Vec<usize>,
     spaces: Vec<usize>,
     sections: Vec<usize>,
     inside_word: Vec<usize>,
+    katakana_runs: Vec<(usize, usize)>,
 }
 
 impl Reading {
@@ -84,11 +97,12 @@ impl Reading {
         Self {
             surface: String::new(),
             kana: String::new(),
-            cuts: vec![Some((0, 0))],
+            cuts: vec![Some(Cut::default())],
             breaks: Vec::new(),
             spaces: Vec::new(),
             sections: Vec::new(),
             inside_word: Vec::new(),
+            katakana_runs: Vec::new(),
         }
     }
 
@@ -141,13 +155,7 @@ impl Reading {
                 i += 1;
                 continue;
             } else {
-                while end < chars.len()
-                    && (small(hiragana(chars[end]))
-                        || chars[end] == 'ー'
-                        || (gaps[end] == Gap::None
-                            && matches!(first, 'ァ'..='ヶ')
-                            && matches!(chars[end], 'ァ'..='ヶ')))
-                {
+                while end < chars.len() && (small(hiragana(chars[end])) || chars[end] == 'ー') {
                     end += 1;
                 }
                 self.kana
@@ -163,9 +171,44 @@ impl Reading {
                 }
             }
             self.surface.extend(&chars[i..end]);
-            let n = self.kana[start..].chars().filter(|&c| !small(c)).count();
-            self.cuts.resize(self.count() + n, None);
-            self.cuts.push(Some((self.surface.len(), self.kana.len())));
+            // Ordinary mora count indexes the cuts. The two prefix totals let
+            // any line use a short long-vowel or a two-beat contracted sound.
+            let previous = self.cuts.last().unwrap().unwrap();
+            let mut n = 0;
+            let mut minimum = previous.minimum;
+            let mut maximum = previous.maximum;
+            let mut base = false;
+            for c in self.kana[start..].chars() {
+                let contracted = small(c);
+                n += usize::from(!contracted);
+                minimum += usize::from(!contracted && (c != 'ー' || !base));
+                maximum += 1;
+                if !contracted {
+                    base = c != 'ー';
+                }
+            }
+            // A katakana phrase may span several lines of a poem. Keep its full
+            // range for palindrome checks, independently of the mora offsets.
+            let from = self.count();
+            if katakana(first) {
+                if i > 0
+                    && gaps[i] == Gap::None
+                    && katakana(chars[i - 1])
+                    && let Some((_, last)) = self.katakana_runs.last_mut()
+                    && *last == from
+                {
+                    *last = from + n;
+                } else {
+                    self.katakana_runs.push((from, from + n));
+                }
+            }
+            self.cuts.resize(from + n, None);
+            self.cuts.push(Some(Cut {
+                surface: self.surface.len(),
+                kana: self.kana.len(),
+                minimum,
+                maximum,
+            }));
             i = end;
         }
         Some(())
@@ -244,9 +287,44 @@ impl Reading {
     }
 
     pub fn slice(&self, from: usize, to: usize) -> Option<(&str, &str)> {
-        let (a, b) = self.cuts.get(from).copied().flatten()?;
-        let (c, d) = self.cuts.get(to).copied().flatten()?;
-        Some((&self.surface[a..c], &self.kana[b..d]))
+        let a = self.cuts.get(from).copied().flatten()?;
+        let b = self.cuts.get(to).copied().flatten()?;
+        Some((
+            &self.surface[a.surface..b.surface],
+            &self.kana[a.kana..b.kana],
+        ))
+    }
+
+    pub fn counts(&self, from: usize, to: usize) -> Option<std::ops::RangeInclusive<usize>> {
+        let a = self.cuts.get(from).copied().flatten()?;
+        let b = self.cuts.get(to).copied().flatten()?;
+        Some(b.minimum - a.minimum..=b.maximum - a.maximum)
+    }
+
+    // Each two-character group can change the ordinary count by one.
+    // Never break a dictionary word, a contracted sound or a prolonged vowel.
+    pub fn line_lengths(&self, from: usize, target: usize) -> impl Iterator<Item = usize> {
+        let total = self.cuts.last().unwrap().unwrap();
+        let (first, last) = if self.cuts[from].is_none() {
+            (1, 0)
+        } else if total.maximum == total.minimum {
+            (from + target, from + target)
+        } else {
+            (
+                from + target.div_ceil(2),
+                self.count().min(from + target * 2),
+            )
+        };
+        (first..=last).filter_map(move |to| {
+            if !self.counts(from, to)?.contains(&target) {
+                return None;
+            }
+            let (_, kana) = self.slice(from, to)?;
+            if kana.starts_with(['っ', 'ん', 'を', 'ー']) || kana.ends_with('っ') {
+                return None;
+            }
+            Some(to - from)
+        })
     }
 
     // Compare the full message, quoted sections, then individual parts.
@@ -257,7 +335,11 @@ impl Reading {
             .into_iter()
             .filter(|b| !b.is_empty())
             .flat_map(|breaks| self.split(breaks));
-        whole.chain(sections)
+        let words = self
+            .katakana_runs
+            .iter()
+            .filter_map(|&(from, to)| self.slice(from, to));
+        whole.chain(sections).chain(words)
     }
 
     fn split<'a>(&'a self, breaks: &'a [usize]) -> impl Iterator<Item = (&'a str, &'a str)> {
@@ -297,11 +379,7 @@ impl Reading {
             if explicit && i > 0 && breaks[i - 1] != n {
                 return None;
             }
-            let (surface, kana) = self.slice(n, n + size)?;
-            if kana.starts_with(['っ', 'ん', 'を']) || kana.ends_with('っ') {
-                return None;
-            }
-            lines[i] = (surface, kana);
+            lines[i] = self.slice(n, n + size)?;
             n += size;
         }
         Some(lines)
@@ -409,7 +487,7 @@ pub fn list(
         )));
     }
     if page > pages {
-        return Ok(Embed::new("Invalid Page")
+        return Ok(Embed::new("ページが見つかりません")
             .description(format!("1〜{pages} の範囲で指定してください。")));
     }
     let collection = entries
@@ -417,28 +495,28 @@ pub fn list(
         .map(|entry| format!("<@{}>\n「{}」", entry.author_id, entry.text))
         .collect::<Vec<_>>()
         .join("\n\n");
-    Ok(Embed::new(format!("{title}  ·  {page} / {pages}"))
+    Ok(Embed::new(format!("{title}　{page} / {pages}"))
         .color(color)
         .description(collection))
 }
 
 pub fn unreadable() -> Embed {
-    Embed::new("Unknown Reading").color(0xc88942)
+    Embed::new("読みを確認できませんでした").color(0xc88942)
         .description("漢字・ひらがな・カタカナで入力してください。数字や名前、辞書にない言葉は、ひらがなにすると判定できます。")
 }
 
 pub fn watch(ctx: &Context, name: &str, start: Option<&str>) -> Result<Reply, String> {
     if !ctx.can_manage {
-        return Embed::new("Permission Required")
+        return Embed::new("管理権限が必要です")
             .description("自動検知の切り替えにはチャンネルの管理権限が必要です。手動の判定はどなたでも使えます。")
             .into_response();
     }
     ctx.watch_messages(Some(start.is_some()))?;
     if let Some(message) = start {
-        ctx.notice(&format!("{name} Detection Enabled"))?;
+        ctx.notice(&format!("{name}の自動検知を開始しました"))?;
         Ok(Reply::Text(message.into()))
     } else {
-        ctx.notice(&format!("{name} Detection Disabled"))?;
+        ctx.notice(&format!("{name}の自動検知を停止しました"))?;
         Ok(Reply::Text(
             "このチャンネルでの自動検知を停止しました。手動の判定は引き続き使えます。".into(),
         ))
@@ -447,14 +525,14 @@ pub fn watch(ctx: &Context, name: &str, start: Option<&str>) -> Result<Reply, St
 
 pub fn status(ctx: &Context, name: &str, example: &str) -> Result<Embed, String> {
     let enabled = ctx.watch_messages(None)?;
-    Ok(Embed::new(format!("{name} Detection"))
+    Ok(Embed::new(format!("{name}の自動検知"))
         .description(if enabled {
             "このチャンネルで検知中です。"
         } else {
             "このチャンネルでは停止中です。"
         })
         .color(if enabled { 0x359476 } else { 0x80848e })
-        .field("Try It", example, false))
+        .field("試してみる", example, false))
 }
 
 #[cfg(test)]
@@ -481,6 +559,10 @@ mod tests {
         ] {
             let read = Reading::parse(s).unwrap();
             assert_eq!((&*read.kana, read.count()), (k, n), "{s}");
+        }
+        for word in ["きゃ", "ぎゃ", "ｷﾞｭ", "ギョ", "ピュ", "カー"] {
+            let read = Reading::parse(word).unwrap();
+            assert_eq!(read.counts(0, read.count()), Some(1..=2), "{word}");
         }
         assert!(Reading::parse("学校").unwrap().lines(0, &[2, 2]).is_none());
         for s in [

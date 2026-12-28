@@ -195,7 +195,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "attendance"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "nelfie-community",
@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "giveaway"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nelfie-community",
  "nelfie-sdk",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "kaibun"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "nelfie-kotoba",
  "nelfie-sdk",
@@ -3195,7 +3195,7 @@ dependencies = [
 
 [[package]]
 name = "poll"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nelfie-community",
  "nelfie-sdk",
@@ -3422,7 +3422,7 @@ dependencies = [
 
 [[package]]
 name = "quiz"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "nelfie-sdk",
 ]
@@ -4063,7 +4063,7 @@ dependencies = [
 
 [[package]]
 name = "senryu"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "nelfie-kotoba",
  "nelfie-sdk",

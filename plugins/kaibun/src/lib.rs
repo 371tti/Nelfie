@@ -4,23 +4,38 @@ use nelfie_sdk::Embed;
 const COLOR: u32 = 0x3999ac;
 
 fn mirror(surface: &str, kana: &str, minimum: usize) -> Option<Embed> {
-    let n = kana.chars().count();
-    if n < minimum || !kana.chars().eq(kana.chars().rev()) {
+    // Prefer a literal palindrome. Otherwise join a small kana or long vowel
+    // to its base, and use the same units for the limit and the mirror display.
+    let literal = kana.chars().eq(kana.chars().rev());
+    let mut units: Vec<&str> = Vec::new();
+    for (i, c) in kana.char_indices() {
+        let end = i + c.len_utf8();
+        if !literal
+            && (nelfie_kotoba::small(c) || c == 'ー')
+            && let Some(unit) = units.last_mut()
+        {
+            *unit = &kana[i - unit.len()..end];
+        } else {
+            units.push(&kana[i..end]);
+        }
+    }
+    let n = units.len();
+    if n < minimum || !units.iter().eq(units.iter().rev()) {
         return None;
     }
     let mid = n / 2;
-    let left: String = kana.chars().take(mid).collect();
-    let right: String = kana.chars().skip(n - mid).collect();
+    let left = units[..mid].concat();
+    let right = units[n - mid..].concat();
     let center = if n % 2 == 1 {
-        format!(" **{}** ", kana.chars().nth(mid).unwrap())
+        format!(" **{}** ", units[mid])
     } else {
         " ｜ ".to_owned()
     };
     Some(
-        Embed::new(format!("Palindrome Detected  ·  {n} Characters"))
+        Embed::new(format!("回文を検知！　{n}文字"))
             .color(COLOR)
             .description(format!("**{surface}**"))
-            .field("Mirror", format!("{left}{center}{right}"), false),
+            .field("左右の読み", format!("{left}{center}{right}"), false),
     )
 }
 
@@ -73,11 +88,11 @@ mod commands {
                 i + 1
             )
         };
-        Embed::new("Palindrome Check")
+        Embed::new("回文チェック")
             .color(0xd19c52)
             .description(tip)
-            .field("Forward", kana, false)
-            .field("Backward", kana.chars().rev().collect::<String>(), false)
+            .field("上から", kana, false)
+            .field("下から", kana.chars().rev().collect::<String>(), false)
     }
 
     /// このチャンネルで会話に隠れた回文を見つけます（管理者用）。
@@ -95,7 +110,7 @@ mod commands {
         let Some(text) = &ctx.message else {
             return words::watch(
                 ctx,
-                "Palindrome",
+                "回文",
                 Some(&format!(
                     "読みが{limit}文字以上の回文と発言者の ID を、このチャンネルで直近100件まで保存します。/kaibun list で見返せます。自動返信は15秒に1回までです。"
                 )),
@@ -119,28 +134,26 @@ mod commands {
         ctx: &Context,
         #[arg("ページ番号（1から）", min = 1, max = 20)] page: Option<i64>,
     ) -> Result<Embed, String> {
-        words::list(ctx, page, "Palindrome History", "回文", super::COLOR)
+        words::list(ctx, page, "回文の記録", "回文", super::COLOR)
     }
 
     /// このチャンネルの回文の自動検知を停止します（管理者用）。
     #[command(path = "kaibun disable", uses = "discord.messages.watch")]
     fn disable(ctx: &Context) -> Result<Reply, String> {
-        words::watch(ctx, "Palindrome", None)
+        words::watch(ctx, "回文", None)
     }
 
     /// このチャンネルで回文を検知しているか確認します。
     #[command(path = "kaibun status", uses = "discord.messages.watch")]
     fn status(ctx: &Context) -> Result<Embed, String> {
         let limit = ctx.setting("min_letters")?;
-        Ok(
-            words::status(ctx, "Palindrome", "/kaibun check text:しんぶんし")?
-                .field(
-                    "Detection Rule",
-                    format!("読みが **{limit} 文字以上**（しんぶんしは5文字）"),
-                    false,
-                )
-                .field("History", "/kaibun list", false),
-        )
+        Ok(words::status(ctx, "回文", "/kaibun check text:しんぶんし")?
+            .field(
+                "検知する長さ",
+                format!("読みが **{limit} 文字以上**（しんぶんしは5文字）"),
+                false,
+            )
+            .field("記録を見る", "/kaibun list", false))
     }
 }
 
@@ -151,6 +164,12 @@ mod tests {
     #[test]
     fn retains_the_longest_palindrome_with_normalized_spelling() {
         for (input, expected) in [
+            ("ぎゃくぎゃ", "ぎゃくぎゃ"),
+            ("ｷﾞｭｯｷﾞｭ", "ギュッギュ"),
+            ("カーとカー", "カーとカー"),
+            ("今日はトマトが好き", "トマト"),
+            ("これはｼﾝﾌﾞﾝｼです", "シンブンシ"),
+            ("タケヤブヤケタ", "タケヤブヤケタ"),
             ("トマト「ｼﾝ☆ﾌﾞﾝｼ」だよ", "シンブンシ"),
             ("ちなみに「竹やぶ、焼けた！」ってどう？", "竹やぶ焼けた"),
             ("しん・ふ\u{3099}ん✨し", "しんぶんし"),
