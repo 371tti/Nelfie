@@ -1,6 +1,6 @@
 // Only IDs from an incoming Discord event can become renewable sources.
 // Signed URLs and the bot's REST client never cross the guest boundary.
-use super::{Images, MAX_IMAGE, MAX_INPUT_IMAGES, Scope, TTL, Turn, valid_image};
+use super::{Images, MAX_IMAGE, MAX_INPUT_IMAGES, Scope, Turn, valid_image};
 use crate::services::{UserError, body};
 use anyhow::{Result, ensure};
 use reqwest::Url;
@@ -221,9 +221,7 @@ impl Images {
         {
             let restore = async {
                 for source in previous.iter().rev().take(MAX_INPUT_IMAGES - images.len()) {
-                    if self.0.lock().unwrap().iter().any(|i| {
-                        i.id == source.reference && i.scope == *scope && i.created.elapsed() < TTL
-                    }) {
+                    if self.lookup(scope, &source.reference).is_some() {
                         continue;
                     }
                     let Some(file) = messages

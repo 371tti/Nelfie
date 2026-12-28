@@ -37,7 +37,7 @@ pub(crate) struct Redraw {
 pub struct Attachment {
     pub(crate) redraw: Option<Box<Redraw>>,
     pub(crate) controls: Vec<crate::app::Control>,
-    pub(crate) expression: Option<crate::app::expressions::Preview>,
+    pub(crate) expression: Option<Box<crate::app::expressions::Preview>>,
     pub caption: Option<String>,
     pub filename: String,
     pub media: String,

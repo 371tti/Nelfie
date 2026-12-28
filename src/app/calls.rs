@@ -8,9 +8,10 @@ use crate::{
     services::{Data, Destination, UserError, valid_operation},
 };
 use anyhow::{Context, Result, ensure};
+use serde_json::Value;
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use tokio::sync::Semaphore;
 
@@ -42,6 +43,13 @@ impl App {
     }
 }
 
+// Keep the counters that span the entire call tree together. Passing a
+// child its own budget would let a provider reset the caller's limits.
+struct CallBudget {
+    calls_left: AtomicU8,
+    optional_left: AtomicU8,
+}
+
 // Owned by the store. A nested invocation has its own identity and grants,
 // but shares the initiator's limits and cancellation.
 pub struct Access {
@@ -49,7 +57,6 @@ pub struct Access {
     guild: u64,
     channel: Option<u64>,
     caller: String,
-    actor: Actor,
     revision: String,
     files: Arc<Semaphore>,
     destination: Destination,
@@ -58,12 +65,11 @@ pub struct Access {
     http: Option<Arc<twilight_http::Client>>,
     exchange: exchange::Exchange,
     progress: AtomicU8,
-    context_read: std::sync::atomic::AtomicBool,
-    batch_read: std::sync::atomic::AtomicBool,
+    context_read: AtomicBool,
+    batch_read: AtomicBool,
     previews: AtomicU8,
     pub(crate) completing: bool,
-    optional_left: AtomicU8,
-    budget: Arc<AtomicU8>,
+    budget: Arc<CallBudget>,
 }
 
 impl Access {
@@ -85,7 +91,6 @@ impl Access {
                 app: app.clone(),
                 guild,
                 channel: call.channel,
-                actor: actor.clone(),
                 caller: call.package.manifest.id.clone(),
                 revision: call.revision.clone(),
                 files: call.files.clone(),
@@ -100,14 +105,16 @@ impl Access {
                 batch_read: Default::default(),
                 previews: AtomicU8::new(8),
                 completing,
-                optional_left: AtomicU8::new(8),
-                budget: Arc::new(AtomicU8::new(
-                    if call.command.uses.iter().any(|s| s == policy::OPTIONAL_API) {
-                        32
-                    } else {
-                        4
-                    },
-                )),
+                budget: Arc::new(CallBudget {
+                    calls_left: AtomicU8::new(
+                        if call.command.uses.iter().any(|s| s == policy::OPTIONAL_API) {
+                            32
+                        } else {
+                            4
+                        },
+                    ),
+                    optional_left: AtomicU8::new(8),
+                }),
             })
     }
 
@@ -116,7 +123,6 @@ impl Access {
             app: self.app.clone(),
             guild: self.guild,
             channel: self.channel,
-            actor: self.actor.clone(),
             caller: target.package.manifest.id.clone(),
             revision: target.revision.clone(),
             files: target.files.clone(),
@@ -130,7 +136,6 @@ impl Access {
             batch_read: Default::default(),
             previews: AtomicU8::new(8),
             completing: self.completing,
-            optional_left: AtomicU8::new(8),
             budget: self.budget.clone(),
         }
     }
@@ -165,6 +170,7 @@ impl Access {
     fn charge(&self) -> Result<()> {
         ensure!(
             self.budget
+                .calls_left
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                 .is_ok(),
             UserError("1 回の実行で使える API 呼び出しの上限に達しました。".into())
@@ -223,38 +229,7 @@ impl Access {
             self.charge()?;
         }
         if valid_operation(operation) {
-            ensure!(input.len() <= 65536, "公式 API の入力が大きすぎます");
-            let input = if crate::services::is_typst(operation) {
-                self.document(&input)?
-            } else {
-                ensure!(
-                    serde_json::from_str::<serde_json::Value>(&input)?.is_object(),
-                    "公式 API の入力が不正です"
-                );
-                input.into_bytes()
-            };
-            let api = &self
-                .app
-                .0
-                .host
-                .official
-                .as_ref()
-                .context("公式 API が利用できません")?
-                .api;
-            ensure!(
-                !self.completing || api.operations[operation].autocomplete,
-                "補完中には利用できない操作です"
-            );
-            return api
-                .call(
-                    self.guild,
-                    &self.caller,
-                    operation,
-                    input,
-                    self.destination,
-                    &self.files,
-                )
-                .await;
+            return self.call_official(operation, input).await;
         }
         // Large histories can cross a required API boundary and the Responses
         // transport. Optional tools and completion keep the smaller input budget.
@@ -267,120 +242,177 @@ impl Access {
             64
         };
         ensure!(input.len() <= kib << 10, "API の入力は {kib} KiB までです");
-        let mut arguments: serde_json::Value = serde_json::from_str(&input)?;
+        let arguments: Value = serde_json::from_str(&input)?;
         ensure!(
             arguments.is_object(),
             "API の入力には JSON オブジェクトが必要です"
         );
-        if matches!(
-            operation,
-            policy::MESSAGE | policy::PROFILE | policy::UPLOADS
-        ) {
-            ensure!(!self.completing, "補完時には利用できません");
-            return self.discord(operation, arguments).await;
-        }
-        if operation == policy::EXCHANGE {
-            return self.attach(arguments["file"].as_str().context("file がありません")?);
-        }
-        if operation == policy::EXPRESSIONS {
-            ensure!(!self.completing, "補完中に画像は作成できません");
-            let draft: super::expressions::Draft = serde_json::from_value(arguments)
-                .map_err(|_| UserError("画像の変換条件が不正です。".into()))?;
-            let scope = self
-                .image_scope(&draft.image)
-                .context(UserError("この画像の利用は許可されていません。".into()))?;
-            return self
-                .app
-                .prepare_expression(scope, &self.revision, draft, self.destination, &self.files)
-                .await;
-        }
-        if operation == policy::CHANNEL {
-            ensure!(
-                !self.completing && arguments == serde_json::json!({}),
-                "記録の読み取り条件が不正です"
-            );
-            // The origin fixes the channel. The nested caller owns the records,
-            // even when a different plugin initiated the request.
-            let channel = self.channel.context(UserError(
-                "チャンネルの記録は Discord からのみ参照できます。".into(),
-            ))?;
-            let state = self.app.guild(self.guild)?;
-            let record = self.current(&state)?.saved.records.channel(channel);
-            return Ok(Data::Json(serde_json::to_string(&record)?));
-        }
-        if operation == policy::CONTEXT {
-            let scope = self.scope.as_ref().context("会話の情報を利用できません")?;
-            ensure!(
-                !self.context_read.swap(true, Ordering::Relaxed),
-                "会話の情報は一度だけ取得できます"
-            );
-            let context = if let Some(turn) = &self.turn {
-                let previous = if arguments["restore_images"] == true && scope.private.is_none() {
-                    let state = self.app.guild(self.guild)?;
-                    self.current(&state)?
-                        .saved
-                        .records
-                        .images
-                        .get(&scope.channel)
-                        .cloned()
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                self.app
-                    .0
-                    .images
-                    .context(
-                        |url| super::turn::fetch(&self.app.0.responses.client, url),
-                        scope,
-                        turn,
-                        arguments["reply_images"] == true,
-                        previous,
-                    )
-                    .await?
-            } else {
-                serde_json::json!({"metadata":"","images":[]})
-            };
-            return Ok(Data::Json(context.to_string()));
-        }
-        if operation == policy::PROGRESS {
-            ensure!(
-                !self.completing
-                    && self
-                        .progress
-                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-                        .is_ok(),
-                "進捗の表示は4回までです"
-            );
-            let text = arguments["text"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty() && s.chars().count() <= 200)
-                .context("進捗の本文が不正です")?;
-            if let Some(sender) = self.turn.as_ref().and_then(|t| t.progress.as_ref()) {
-                // Progress is best-effort. A slow Discord connection must not block the final answer.
-                let _ = sender.try_send(text.to_owned());
+        match operation {
+            policy::MESSAGE | policy::PROFILE | policy::UPLOADS => {
+                ensure!(!self.completing, "補完時には利用できません");
+                self.discord(operation, arguments).await
             }
-            return Ok(Data::Json("null".into()));
+            policy::EXCHANGE => {
+                self.attach(arguments["file"].as_str().context("file がありません")?)
+            }
+            policy::EXPRESSIONS => self.expression(arguments).await,
+            policy::CHANNEL => self.channel_record(arguments),
+            policy::CONTEXT => self.conversation_context(arguments).await,
+            policy::PROGRESS => self.report_progress(arguments),
+            policy::OPTIONAL_API => {
+                let state = self.app.guild(self.guild)?;
+                self.current(&state)?;
+                state.catalog(&self.caller)
+            }
+            policy::RESPONSES => self.generate(arguments).await,
+            _ => {
+                self.call_plugin(operation, &input, arguments, optional)
+                    .await
+            }
         }
-        if operation == policy::OPTIONAL_API {
-            let state = self.app.guild(self.guild)?;
-            self.current(&state)?;
-            return state.catalog(&self.caller);
-        }
-        if operation == policy::RESPONSES {
-            ensure!(!self.completing, "補完中に生成はできません");
-            return self
-                .app
-                .post_responses(
-                    self.guild,
-                    &self.caller,
-                    &self.revision,
-                    &self.actor,
-                    self.scope.as_ref(),
-                    arguments,
+    }
+
+    async fn call_official(&self, operation: &str, input: String) -> Result<Data> {
+        ensure!(input.len() <= 65536, "公式 API の入力が大きすぎます");
+        let input = if crate::services::is_typst(operation) {
+            self.document(&input)?
+        } else {
+            ensure!(
+                serde_json::from_str::<serde_json::Value>(&input)?.is_object(),
+                "公式 API の入力が不正です"
+            );
+            input.into_bytes()
+        };
+        let api = &self
+            .app
+            .0
+            .host
+            .official
+            .as_ref()
+            .context("公式 API が利用できません")?
+            .api;
+        ensure!(
+            !self.completing || api.operations[operation].autocomplete,
+            "補完中には利用できない操作です"
+        );
+        api.call(
+            self.guild,
+            &self.caller,
+            operation,
+            input,
+            self.destination,
+            &self.files,
+        )
+        .await
+    }
+
+    async fn expression(&self, arguments: Value) -> Result<Data> {
+        ensure!(!self.completing, "補完中に画像は作成できません");
+        let draft: super::expressions::Draft = serde_json::from_value(arguments)
+            .map_err(|_| UserError("画像の変換条件が不正です。".into()))?;
+        let scope = self
+            .image_scope(&draft.image)
+            .context(UserError("この画像の利用は許可されていません。".into()))?;
+        self.app
+            .prepare_expression(scope, &self.revision, draft, self.destination, &self.files)
+            .await
+    }
+
+    fn channel_record(&self, arguments: Value) -> Result<Data> {
+        ensure!(
+            !self.completing && arguments == serde_json::json!({}),
+            "記録の読み取り条件が不正です"
+        );
+        // The origin fixes the channel. The nested caller owns the records,
+        // even when a different plugin initiated the request.
+        let channel = self.channel.context(UserError(
+            "チャンネルの記録は Discord からのみ参照できます。".into(),
+        ))?;
+        let state = self.app.guild(self.guild)?;
+        let record = self.current(&state)?.saved.records.channel(channel);
+        Ok(Data::Json(serde_json::to_string(&record)?))
+    }
+
+    async fn conversation_context(&self, arguments: Value) -> Result<Data> {
+        let scope = self.scope.as_ref().context("会話の情報を利用できません")?;
+        ensure!(
+            !self.context_read.swap(true, Ordering::Relaxed),
+            "会話の情報は一度だけ取得できます"
+        );
+        let context = if let Some(turn) = &self.turn {
+            let previous = if arguments["restore_images"] == true && scope.private.is_none() {
+                let state = self.app.guild(self.guild)?;
+                self.current(&state)?
+                    .saved
+                    .records
+                    .images
+                    .get(&scope.channel)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            self.app
+                .0
+                .images
+                .context(
+                    |url| super::turn::fetch(&self.app.0.responses.client, url),
+                    scope,
+                    turn,
+                    arguments["reply_images"] == true,
+                    previous,
                 )
-                .await;
+                .await?
+        } else {
+            serde_json::json!({"metadata":"","images":[]})
+        };
+        Ok(Data::Json(context.to_string()))
+    }
+
+    fn report_progress(&self, arguments: Value) -> Result<Data> {
+        ensure!(
+            !self.completing
+                && self
+                    .progress
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                    .is_ok(),
+            "進捗の表示は4回までです"
+        );
+        let text = arguments["text"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.chars().count() <= 200)
+            .context("進捗の本文が不正です")?;
+        if let Some(sender) = self.turn.as_ref().and_then(|t| t.progress.as_ref()) {
+            // Progress is best-effort. A slow Discord connection must not block the final answer.
+            let _ = sender.try_send(text.to_owned());
         }
+        Ok(Data::Json("null".into()))
+    }
+
+    async fn generate(&self, input: Value) -> Result<Data> {
+        ensure!(!self.completing, "補完中に生成はできません");
+        let key = {
+            let state = self.app.guild(self.guild)?;
+            let provider = self.current(&state)?;
+            self.app
+                .0
+                .storage
+                .unseal(&provider.context(self.guild), &provider.saved.secrets)?
+                .remove("api_key")
+                .context(UserError("提供元に API キーを設定してください。".into()))?
+        };
+        self.app
+            .post_responses(self.guild, key, self.scope.as_ref(), input)
+            .await
+    }
+
+    async fn call_plugin(
+        &self,
+        operation: &str,
+        input: &str,
+        mut arguments: Value,
+        optional: bool,
+    ) -> Result<Data> {
         let (api, _) = operation.split_once('.').context("API 操作が不正です")?;
         let (package, slots, settings, mut access, mut changed) = {
             let state = self.app.guild(self.guild)?;
@@ -392,7 +424,8 @@ impl Access {
                     .remove(operation)
                     .context(UserError("許可された API が見つかりません。".into()))?;
                 ensure!(
-                    self.optional_left
+                    self.budget
+                        .optional_left
                         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                         .is_ok(),
                     UserError("任意 API の呼び出しは 8 回までです。".into())
@@ -429,8 +462,8 @@ impl Access {
         let _permits = self.app.admit(self.guild, &slots, &op.uses)?;
         tokio::select! {
             biased;
-            _=changed.changed()=> anyhow::bail!(UserError("API 提供元の設定が変更されました。".into())),
-            result=self.app.0.runtime.provide(&package, op, &input, settings, access)=>result,
+            _ = changed.changed() => anyhow::bail!(UserError("API 提供元の設定が変更されました。".into())),
+            result = self.app.0.runtime.provide(&package, op, input, settings, access) => result,
         }
     }
 }

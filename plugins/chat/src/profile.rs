@@ -136,7 +136,7 @@ impl Learner<'_> {
 
     // The caller and scope come exclusively from the invocation. Only the
     // validated patch, never the quote or a model-selected user ID, is stored.
-    pub fn apply(mut self, ctx: &Context, arguments: Value) -> Result<(), String> {
+    pub fn apply(mut self, arguments: Value) -> Result<String, String> {
         let patch: Patch = serde_json::from_value(arguments).map_err(|_| "記憶の形式が不正です")?;
         let notes = self
             .profile
@@ -169,6 +169,6 @@ impl Learner<'_> {
                 notes.insert(field, value.trim().into());
             }
         }
-        ctx.stage_preference(&self.profile.encode()?)
+        self.profile.encode()
     }
 }

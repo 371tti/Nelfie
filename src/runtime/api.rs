@@ -131,7 +131,7 @@ impl<'a> Definitions<'a> {
     }
 }
 
-fn valid_api(api: &str) -> bool {
+pub(super) fn valid_api(api: &str) -> bool {
     let Some((namespace, rest)) = api.split_once('/') else {
         return false;
     };

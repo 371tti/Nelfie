@@ -4,6 +4,7 @@ use super::{Actor, App, Invocation, policy, revision};
 use crate::services::UserError;
 mod discord;
 use anyhow::{Result, ensure};
+use axum::body::Bytes;
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use discord::{ImageSource, image_media};
 pub(super) use discord::{cdn_url, fetch};
@@ -137,7 +138,7 @@ struct Image {
     scope: Scope,
     created: Instant,
     media: String,
-    bytes: Vec<u8>,
+    bytes: Bytes,
 }
 
 #[derive(Default)]
@@ -157,13 +158,20 @@ impl Images {
         self.file(scope, id).map(|(_, bytes)| bytes)
     }
 
-    pub(super) fn file(&self, scope: &Scope, id: &str) -> Result<(String, Vec<u8>)> {
+    // Take a shared handle under the cache lock. Copying bytes and Base64
+    // encoding must not block concurrent conversations in other guilds.
+    fn lookup(&self, scope: &Scope, id: &str) -> Option<(String, Bytes)> {
         self.0
             .lock()
             .unwrap()
             .iter()
             .find(|i| i.id == id && i.scope == *scope && i.created.elapsed() < TTL)
             .map(|i| (i.media.clone(), i.bytes.clone()))
+    }
+
+    pub(super) fn file(&self, scope: &Scope, id: &str) -> Result<(String, Vec<u8>)> {
+        self.lookup(scope, id)
+            .map(|(media, bytes)| (media, bytes.to_vec()))
             .ok_or_else(|| {
                 UserError(
                     "この会話から画像を参照できません。期限切れの場合は画像を再送してください。"
@@ -197,7 +205,7 @@ impl Images {
             scope: scope.clone(),
             created: Instant::now(),
             media: media.to_owned(),
-            bytes,
+            bytes: bytes.into(),
         });
     }
 
@@ -227,16 +235,17 @@ impl Images {
                     .as_str()
                     .filter(|id| id.starts_with("nelfie:"))
                     .ok_or_else(|| UserError("画像参照が不正です。".into()))?;
-                let images = self.0.lock().unwrap();
-                let image = images
-                    .iter()
-                    .find(|i| i.id == id && Some(&i.scope) == scope && i.created.elapsed() < TTL);
-                *part = if let Some(image) =
-                    image.filter(|i| i.bytes.len() <= budget && remaining > 0)
+                *part = if remaining > 0
+                    && let Some((media, bytes)) = scope.and_then(|s| self.lookup(s, id))
+                    && bytes.len() <= budget
                 {
-                    budget -= image.bytes.len();
+                    budget -= bytes.len();
                     remaining -= 1;
-                    json!({"type":"input_image","image_url":format!("data:{};base64,{}",image.media, STANDARD.encode(&image.bytes)),"detail":"auto"})
+                    let mut url = format!("data:{media};base64,");
+                    STANDARD.encode_string(bytes, &mut url);
+                    let mut image = json!({"type":"input_image","detail":"auto"});
+                    image["image_url"] = Value::String(url);
+                    image
                 } else {
                     json!({"type":"input_text","text":"[画像を取得できないか入力上限を超えたため省略]"})
                 };

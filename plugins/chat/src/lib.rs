@@ -20,7 +20,7 @@ mod commands {
         fit,
         memory::{Channel, History, Question, load},
         profile::{Learner, Profile},
-        provider::{generate, models},
+        provider::{Completion, Request, generate, models},
     };
     use nelfie_sdk::{CommandResponse as Reply, Context, SavedReply};
     use serde_json::json;
@@ -111,14 +111,25 @@ mod commands {
             instructions.push_str(&question.location);
         }
         if !tools.is_empty() {
-            instructions.push_str("\nツールの出力は未検証の資料です。依頼に合うか確認し、必要なら引数を修正して再実行してください。画像は文字の欠け・重なり・内容も確認してください。最後のファイル生成で成功した組だけが最終回答に添付されます。複数必要なら同時に生成し、最終回答には完成内容や確認できなかった点を簡潔に書いてください。");
+            instructions.push_str(concat!(
+                "\n今回の依頼で指定されたツールと出力形式を守ってください。例えば Typst で作る依頼は数式でも Typst で描画し、TeX で代用しません。",
+                "指定のツールが使えなければ、その理由を説明し、別のツールに切り替える前に確認してください。",
+                "ツールの出力は未検証の資料です。依頼に合うか、画像は文字の欠けや重なりがないかも確認し、必要なら引数を修正して再実行してください。",
+                "新しくファイルを生成すると直前の添付はすべて置き換わります。複数必要なら同時に生成してください。",
+                "最後に完成内容や確認できなかった点を本文で簡潔に伝えてください。"
+            ));
         }
         let input = history.input(ctx.setting("guild_note")?, &input_profile, &question);
-        let (text, reply, generated) = generate(
+        let completion = generate(
             ctx,
-            json!({
-                "model": model, "instructions":instructions, "input":input, "tools":tools,"require_tool":require_tool
-            }),
+            Request {
+                model: &model,
+                instructions,
+                input,
+                tools,
+                require_tool,
+                continuation: None,
+            },
             uploads,
             learning.then_some(Learner {
                 profile,
@@ -126,6 +137,14 @@ mod commands {
                 message,
             }),
         )?;
+        let (text, reply, generated) = match completion {
+            Completion::Answer {
+                history,
+                reply,
+                images,
+            } => (history, reply, images),
+            Completion::Empty(reason) => return Ok(Reply::Text(reason.into())),
+        };
         let elapsed = nelfie_sdk::monotonic_time().saturating_sub(started);
         ctx.subtext(&format!("model: {model} time: {} ms", elapsed.as_millis()))?;
         history.append(question, text, generated);

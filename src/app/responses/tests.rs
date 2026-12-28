@@ -123,7 +123,10 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
                     gate.notified().await;
                 }
                 if last == "fail" {
-                    return Err((StatusCode::UNAUTHORIZED, "sensitive upstream error"));
+                    return Err((StatusCode::UNAUTHORIZED, [("retry-after", "0")], "sensitive upstream error"));
+                }
+                if last == "limited" {
+                    return Err((StatusCode::TOO_MANY_REQUESTS, [("retry-after", "12")], "sensitive upstream error"));
                 }
                 Ok(Json(
                     json!({"status":"completed","output":[{"type":"reasoning"},{"type":"message","role":"assistant",
@@ -292,17 +295,20 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
     );
     // Long messages and replies must fit Discord without prematurely evicting recent history.
     let long = "あ".repeat(2000);
-    for n in 0..6 {
+    for n in 0..7 {
         let reply = run(&app, 4, 10, "chat ask", &[("message", &long)]).await?;
         assert_eq!(reply.encode_utf16().count(), 2000);
         assert!(reply.ends_with('…'));
         let input = requests.try_recv()?;
         assert_eq!(input["input"].as_array().unwrap().len(), 1 + 2 * n);
     }
-    let error = run(&app, 4, 10, "chat ask", &[("message", "extra")])
+    let error = run(&app, 4, 10, "chat ask", &[("message", "limited")])
         .await
-        .unwrap_err();
-    assert!(error.to_string().contains("生成回数"));
+        .unwrap_err()
+        .downcast::<crate::services::UserError>()?
+        .0;
+    assert!(error.contains("OpenAI") && error.contains("12 秒後") && !error.contains("sensitive"));
+    requests.try_recv()?;
     run(&app, 4, 10, "chat ask", &[("reset", "true")]).await?;
     // Pinned context is user input, never a system instruction. Editing it is local.
     run(&app, 5, 10, "chat context", &[("text", "個人の前提")]).await?;
@@ -753,6 +759,10 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
             };
             let output = if last["type"]=="function_call_output" {
                 match last["call_id"].as_str().unwrap() {
+                    "receipt" => {
+                        assert_eq!(last["output"][1]["type"],"input_image");
+                        return Json(json!({"status":"completed","output":[{"type":"reasoning","summary":[]}]}));
+                    }
                     "forced" => {
                         assert!(body.get("tool_choice").is_none());
                         return text("only dice");
@@ -803,6 +813,9 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
                 }
             } else {
                 match last["content"].as_str().unwrap() {
+                    "silent-png" => vec![call("typst_document_2_render","receipt",json!({"source":"Hello"}))],
+                    "silent-text" => return text("  "),
+                    "plain" => return text("hello"),
                     "truncated" => return Json(json!({
                         "status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},
                         "output":[call("typst_document_2_render","partial",json!({"source":"do not run"}))],
@@ -924,10 +937,41 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
     assert_eq!(provider, "typst");
     assert!(input["source"].as_str().unwrap().starts_with("Rolled "));
     assert_eq!(calls.try_recv()?.1, json!({"source":"$x^3$"}));
+    drop(files);
     assert!(
         matches!(app.mention(42,10,2,"edit".into(),pending()).await?,
         Some(Reply::Text(text)) if text=="editable")
     );
+
+    // Cross both former per-user and guild limits, then render and inspect an image.
+    for _ in 0..30 {
+        assert!(matches!(
+            app.mention(42, 10, 77, "plain".into(), pending()).await?,
+            Some(Reply::Text(text)) if text == "hello"
+        ));
+    }
+    let Some(Reply::Attachments(files)) = app
+        .mention(42, 10, 77, "silent-png".into(), pending())
+        .await?
+    else {
+        panic!("a completed generation with a valid file needs no text")
+    };
+    assert_eq!(calls.try_recv()?.1, json!({"source":"Hello"}));
+    assert_eq!(files.len(), 1);
+    assert!(files[0].bytes.starts_with(b"\x89PNG"));
+    assert_eq!(
+        files[0].caption.as_deref(),
+        Some("生成したファイルを添付しました。")
+    );
+    drop(files);
+
+    // An earlier turn's attachment must never turn an empty answer into success.
+    let before = app.0.storage.read(42)?;
+    assert!(matches!(
+        app.mention(42, 10, 78, "silent-text".into(), pending()).await?,
+        Some(Reply::Text(text)) if text.contains("回答が届きませんでした")
+    ));
+    assert_eq!(before, app.0.storage.read(42)?);
     change("time-tool", Change::Disable)?;
     change("typst", Change::Disable)?;
     change("dice", Change::Remove)?;

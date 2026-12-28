@@ -31,9 +31,42 @@ mod api {
         image: Option<String>,
     }
 
+    #[derive(Serialize)]
+    struct Body {
+        model: String,
+        instructions: String,
+        input: Vec<Value>,
+        store: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool_choice: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        include: Option<[&'static str; 1]>,
+    }
+
     #[derive(Deserialize)]
     struct Response {
         output: Vec<Value>,
+    }
+
+    #[derive(Serialize)]
+    #[serde(tag = "kind", rename_all = "lowercase")]
+    enum Generation {
+        Text {
+            text: String,
+        },
+        Tools {
+            calls: Vec<Call>,
+            continuation: Vec<Value>,
+        },
+    }
+
+    #[derive(Serialize)]
+    struct Call {
+        id: String,
+        name: String,
+        arguments: serde_json::Map<String, Value>,
     }
 
     #[derive(Deserialize, Serialize)]
@@ -121,7 +154,12 @@ mod api {
         if !catalog(ctx)?.contains(&request.model.as_str()) {
             return Err("許可されていないモデルです。".into());
         }
-        let mut input = Vec::new();
+        if request.require_tool && request.tools.is_empty() {
+            return Err("利用できるツールがありません。".into());
+        }
+
+        let mut ids = BTreeSet::new();
+        let mut input = Vec::with_capacity(request.input.len());
         for message in request.input {
             if matches!(message.role, Role::Assistant) && !message.images.is_empty() {
                 return Err("画像は入力メッセージに含めてください。".into());
@@ -131,67 +169,49 @@ mod api {
             );
         }
         let start = input.len();
-        let mut body = json!({
-            "model": request.model,
-            "instructions": request.instructions,
-            "input": input,
-            "store": false
-        });
-        if request.require_tool {
-            if request.tools.is_empty() {
-                return Err("利用できるツールがありません。".into());
-            }
-            body["tool_choice"] = json!("required");
-        }
-        let mut names = BTreeMap::new();
-        if !request.tools.is_empty() {
-            // The model's function names have a different alphabet and length limit.
-            // Resolve by exact lookup, never by decoding a model-provided ID.
-            let mut functions = Vec::new();
-            for (index, tool) in request.tools.into_iter().enumerate() {
-                let slug: String = tool
-                    .name
-                    .chars()
-                    .take(56)
-                    .map(|c| {
-                        if c.is_ascii_alphanumeric() || c == '-' {
-                            c
-                        } else {
-                            '_'
-                        }
-                    })
-                    .collect();
-                let name = format!("t{index}_{slug}");
-                functions.push(
-                    json!({"type":"function","name":name,"description":tool.description,
-                    "parameters":tool.parameters,"strict":false}),
-                );
-                names.insert(name, tool.name);
-            }
-            body["tools"] = Value::Array(functions);
-            body["include"] = json!(["reasoning.encrypted_content"]);
-        }
-        let mut ids = BTreeSet::new();
         if let Some(round) = request.continuation {
-            let history = resume(round, &mut ids)?;
-            body["input"].as_array_mut().unwrap().extend(history);
+            input.extend(resume(round, &mut ids)?);
         }
+
+        let mut names = BTreeMap::new();
+        let mut tools = Vec::with_capacity(request.tools.len());
+        for (index, tool) in request.tools.into_iter().enumerate() {
+            let name = function_name(index, &tool.name);
+            tools.push(json!({
+                "type":"function", "name":name, "description":tool.description,
+                "parameters":tool.parameters, "strict":false
+            }));
+            names.insert(name, tool.name);
+        }
+        let mut body = Body {
+            model: request.model,
+            instructions: request.instructions,
+            input,
+            store: false,
+            include: (!tools.is_empty()).then_some(["reasoning.encrypted_content"]),
+            tool_choice: request.require_tool.then_some("required"),
+            tools,
+        };
         let response: Response = ctx.json("http.openai.responses", &body)?;
-        let (calls, text) = parse_output(&response.output, &names, &mut ids)?;
-        if !calls.is_empty() {
-            // Keep only the tool exchange. Chat supplies the original messages each round.
-            let mut history = body["input"].as_array_mut().unwrap().split_off(start);
-            history.extend(response.output);
-            let mut result = json!({"kind":"tools","calls":calls});
-            result["continuation"] = Value::Array(history);
-            return Ok(ApiOutput::Json(result.to_string()));
-        }
-        if text.trim().is_empty() {
-            return Err("テキスト応答がありません。".into());
-        }
-        Ok(ApiOutput::Json(
-            json!({"kind":"text","text":text}).to_string(),
-        ))
+        // Chat supplies the original messages each round. Keep only the tool exchange.
+        let history = body.input.split_off(start);
+        nelfie_sdk::json_output(&parse_output(response.output, history, &names, &mut ids)?)
+    }
+
+    // These aliases only go out to the model. Resolve replies by exact lookup.
+    fn function_name(index: usize, operation: &str) -> String {
+        let slug: String = operation
+            .chars()
+            .take(56)
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        format!("t{index}_{slug}")
     }
 
     const MAX_CALLS: usize = 8;
@@ -254,13 +274,14 @@ mod api {
     }
 
     fn parse_output(
-        items: &[Value],
+        items: Vec<Value>,
+        mut history: Vec<Value>,
         names: &BTreeMap<String, String>,
         ids: &mut BTreeSet<String>,
-    ) -> Result<(Vec<Value>, String), String> {
+    ) -> Result<Generation, String> {
         let mut calls = Vec::new();
         let mut text = Vec::new();
-        for item in items {
+        for item in &items {
             match item["type"].as_str() {
                 Some("reasoning") => (),
                 Some("message") if item["role"] == "assistant" => {
@@ -285,15 +306,30 @@ mod api {
                         .as_str()
                         .and_then(|n| names.get(n))
                         .ok_or("未提示のツールです")?;
-                    let arguments: serde_json::Map<String, Value> =
+                    let arguments =
                         serde_json::from_str(item["arguments"].as_str().ok_or("引数がありません")?)
                             .map_err(|_| "ツールの引数が不正です")?;
-                    calls.push(json!({"id":id,"name":name,"arguments":arguments}));
+                    calls.push(Call {
+                        id: id.into(),
+                        name: name.clone(),
+                        arguments,
+                    });
                 }
                 _ => return Err("生成結果の種類が不正です".into()),
             }
         }
-        Ok((calls, text.join("\n")))
+        if calls.is_empty() {
+            // The host already checked status=completed. After tool use an empty
+            // caption is valid. Only the caller knows which files it retained.
+            return Ok(Generation::Text {
+                text: text.join("\n"),
+            });
+        }
+        history.extend(items);
+        Ok(Generation::Tools {
+            calls,
+            continuation: history,
+        })
     }
 
     #[cfg(test)]
@@ -345,6 +381,38 @@ mod api {
         }
 
         #[test]
+        fn completed_without_caption_finishes_the_tool_exchange() {
+            let mut ids = BTreeSet::new();
+            let history = resume(
+                Continuation {
+                    items: vec![call("render")],
+                    results: vec![ToolResult {
+                        id: "render".into(),
+                        output: "画像".into(),
+                        image: Some("nelfie:0123456789abcdef0123456789abcdef".into()),
+                    }],
+                },
+                &mut ids,
+            )
+            .unwrap();
+            for output in [
+                vec![],
+                vec![json!({"type":"reasoning","encrypted_content":"private"})],
+                vec![json!({"type":"message","role":"assistant","content":[]})],
+            ] {
+                let reply =
+                    parse_output(output, history.clone(), &BTreeMap::new(), &mut ids).unwrap();
+                assert_eq!(
+                    serde_json::to_value(reply).unwrap(),
+                    json!({"kind":"text","text":""})
+                );
+            }
+            let bad =
+                json!({"type":"message","role":"assistant","content":[{"type":"output_text"}]});
+            assert!(parse_output(vec![bad], history, &BTreeMap::new(), &mut ids).is_err());
+        }
+
+        #[test]
         fn rejects_entire_batch_on_invalid_call() {
             let names = BTreeMap::from([("t0_roll".into(), "dice.roll".into())]);
             let mut invalid_args = call("b");
@@ -352,7 +420,10 @@ mod api {
             let mut unknown = call("b");
             unknown["name"] = json!("dice.roll");
             for bad in [call("a"), invalid_args, unknown] {
-                assert!(parse_output(&[call("a"), bad], &names, &mut BTreeSet::new()).is_err());
+                assert!(
+                    parse_output(vec![call("a"), bad], vec![], &names, &mut BTreeSet::new())
+                        .is_err()
+                );
             }
         }
     }

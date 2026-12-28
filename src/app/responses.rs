@@ -1,20 +1,15 @@
 // A fixed outbound grant. No URL, credential, request headers or raw HTTP
 // errors cross the Wasm boundary. Only the provider owns the credential.
-use super::{Actor, App};
+use super::App;
 use crate::services::{Data, MAX_JSON, UserError};
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use reqwest::StatusCode;
 use serde_json::Value;
-use std::{
-    collections::VecDeque,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::time::Duration;
 
 pub(super) struct Responses {
     pub(super) client: reqwest::Client,
     endpoint: reqwest::Url,
-    recent: Mutex<VecDeque<(Instant, u64, Actor)>>,
 }
 
 impl Responses {
@@ -28,27 +23,7 @@ impl Responses {
                 .timeout(Duration::from_secs(35))
                 .build()?,
             endpoint: "https://api.openai.com/v1/responses".parse()?,
-            recent: Mutex::default(),
         })
-    }
-
-    fn reserve(&self, guild: u64, actor: &Actor) -> Result<()> {
-        let mut recent = self.recent.lock().unwrap();
-        let now = Instant::now();
-        while recent
-            .front()
-            .is_some_and(|(at, _, _)| now.duration_since(*at).as_secs() >= 60)
-        {
-            recent.pop_front();
-        }
-        let requests = recent.iter().filter(|(_, id, _)| *id == guild);
-        ensure!(
-            requests.clone().count() < 30
-                && requests.filter(|(_, _, who)| who == actor).count() < 6,
-            UserError("生成回数の上限です。少し待ってから再度お試しください。".into())
-        );
-        recent.push_back((now, guild, actor.clone()));
-        Ok(())
     }
 }
 
@@ -79,27 +54,11 @@ impl App {
     pub(super) async fn post_responses(
         &self,
         guild: u64,
-        id: &str,
-        revision: &str,
-        actor: &Actor,
+        key: String,
         scope: Option<&super::turn::Scope>,
         mut input: serde_json::Value,
     ) -> Result<Data> {
-        let key = {
-            let state = self.guild(guild)?;
-            let provider = state
-                .plugins
-                .get(id)
-                .filter(|p| p.saved.enabled && p.revision == revision)
-                .context("提供元の設定が変わりました")?;
-            self.0
-                .storage
-                .unseal(&provider.context(guild), &provider.saved.secrets)?
-                .remove("api_key")
-                .context(UserError("提供元に API キーを設定してください。".into()))?
-        };
         let http = &self.0.responses;
-        http.reserve(guild, actor)?;
         if let Some(tools) = input.get_mut("tools").and_then(Value::as_array_mut) {
             for tool in tools {
                 if tool["type"] == "function"
@@ -110,7 +69,6 @@ impl App {
             }
         }
         self.0.images.resolve(scope, &mut input)?;
-        let failure = || UserError("OpenAI に接続できませんでした。".into());
         let response = http
             .client
             .post(http.endpoint.clone())
@@ -118,48 +76,29 @@ impl App {
             .json(&input)
             .send()
             .await
-            .map_err(|_| failure())?;
+            .map_err(|error| {
+                UserError(
+                    if error.is_timeout() {
+                        "OpenAI の応答がタイムアウトしました。"
+                    } else {
+                        "OpenAI に接続できませんでした。"
+                    }
+                    .into(),
+                )
+            })?;
         let status = response.status();
         if !status.is_success() {
-            // Upstream messages can quote the submitted input or credential.
-            // Only classify known error codes, never log the response body.
-            let reason = match status {
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    "OpenAI の API キーとモデルの利用権限を確認してください。"
-                }
-                StatusCode::TOO_MANY_REQUESTS => "OpenAI の利用上限に達しました。",
-                StatusCode::BAD_REQUEST => {
-                    let error = crate::services::body(response, 16 << 10)
-                        .await
-                        .ok()
-                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-                    match error.as_ref().and_then(|v| v["error"]["code"].as_str()) {
-                        Some("invalid_function_parameters") => {
-                            "ツールの引数定義が不正です。/chat ask の tool を off にしてお試しください。"
-                        }
-                        Some("context_length_exceeded") => {
-                            "会話がモデルの入力上限を超えました。履歴を圧縮してください。"
-                        }
-                        Some("invalid_image" | "invalid_image_format" | "image_too_large") => {
-                            "OpenAI が入力画像を読み込めませんでした。"
-                        }
-                        _ => {
-                            "OpenAI が入力を受け付けませんでした。モデルと入力を確認してください。"
-                        }
-                    }
-                }
-                StatusCode::NOT_FOUND => "OpenAI のモデル名と利用権限を確認してください。",
-                _ => "OpenAI で生成に失敗しました。",
-            };
+            let reason = upstream_error(response).await;
             eprintln!("Guild {guild} OpenAI HTTP {} {reason}", status.as_u16());
-            return Err(UserError(reason.into()).into());
+            return Err(reason.into());
         }
         let bytes = crate::services::body(response, MAX_JSON)
             .await
-            .map_err(|_| failure())?;
+            .map_err(|_| UserError("OpenAI の応答を読み取れませんでした。".into()))?;
         // A successful HTTP response can still contain a truncated function call.
         // Never pass partial arguments or upstream error text to a plugin.
-        let response: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| failure())?;
+        let response: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| UserError("OpenAI の応答形式が不正です。".into()))?;
         let message = match response["status"].as_str() {
             Some("completed") => return Ok(Data::Json(String::from_utf8(bytes)?)),
             Some("incomplete") => match response["incomplete_details"]["reason"].as_str() {
@@ -175,6 +114,50 @@ impl App {
         };
         Err(UserError(message.into()).into())
     }
+}
+
+async fn upstream_error(response: reqwest::Response) -> UserError {
+    // Upstream messages can quote the submitted input or credential.
+    // Only classify known error codes, never log the response body.
+    let reason = match response.status() {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            "OpenAI の API キーとモデルの利用権限を確認してください。"
+        }
+        StatusCode::TOO_MANY_REQUESTS => {
+            if let Some(seconds) = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+            {
+                return UserError(format!(
+                    "OpenAI の利用上限に達しました。{seconds} 秒後に再度お試しください。"
+                ));
+            }
+            "OpenAI の利用上限に達しました。"
+        }
+        StatusCode::BAD_REQUEST => {
+            let error = crate::services::body(response, 16 << 10)
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+            match error.as_ref().and_then(|v| v["error"]["code"].as_str()) {
+                Some("invalid_function_parameters") => {
+                    "ツールの引数定義が不正です。/chat ask の tool を off にしてお試しください。"
+                }
+                Some("context_length_exceeded") => {
+                    "会話がモデルの入力上限を超えました。履歴を圧縮してください。"
+                }
+                Some("invalid_image" | "invalid_image_format" | "image_too_large") => {
+                    "OpenAI が入力画像を読み込めませんでした。"
+                }
+                _ => "OpenAI が入力を受け付けませんでした。モデルと入力を確認してください。",
+            }
+        }
+        StatusCode::NOT_FOUND => "OpenAI のモデル名と利用権限を確認してください。",
+        _ => "OpenAI で生成に失敗しました。",
+    };
+    UserError(reason.into())
 }
 
 #[cfg(test)]

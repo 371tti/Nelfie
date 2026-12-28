@@ -71,7 +71,7 @@ impl App {
                 id,
                 at: Instant::now(),
                 origin: (guild, channel, user),
-                preview,
+                preview: *preview,
                 png: file.bytes.clone(),
             });
         }
@@ -181,7 +181,7 @@ impl App {
             Ok(Data::File(File::Attachment(Attachment {
                 redraw: None, controls: vec![],
                 caption: Some("プレビューです。サーバーに追加するには、依頼した本人が 5 分以内にボタンを押してください。".into()),
-                expression: Some(preview),
+                expression: Some(Box::new(preview)),
                 filename: filename.into(),
                 media: "image/png".into(),
                 bytes,

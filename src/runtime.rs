@@ -377,7 +377,8 @@ impl services::HostFile for Host {
 
 impl Host {
     fn optional(&self, name: &str) -> bool {
-        name.contains('/')
+        name.split_once('.')
+            .is_some_and(|(api, method)| api::valid_api(api) && valid_id(method))
             && self
                 .allowed
                 .iter()
@@ -502,7 +503,7 @@ impl services::Host for Host {
             Err(error) => {
                 let public = error.downcast::<UserError>().unwrap_or_else(|e| {
                     eprintln!("API {operation} の実行に失敗しました。{e}");
-                    UserError("API の処理に失敗しました。".into())
+                    UserError(format!("API `{operation}` の処理に失敗しました。"))
                 });
                 let message = public.to_string();
                 self.failure = Some(public);
