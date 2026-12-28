@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>Nelfie</title>
-  <link rel="icon" href="/liner-css/static/icons/message-2.svg">
+  <link rel="icon" type="image/png" href="/nelfie.png">
+  <link rel="apple-touch-icon" href="/nelfie.png">
   <link rel="preload" as="style" href="/liner-css/css/optimized/style.css">
   <link rel="preload" as="style" href="/liner-css/css/optimized/layout.css">
   <link rel="preload" as="style" href="/liner-css/css/optimized/ui.css">
@@ -14,17 +15,18 @@
 </head>
 <body>
   <main id="welcome" class="layout-stack min-h-screen">
-    <strong class="brand layout-cluster gap-half"><span data-icon="message-2" aria-hidden="true"></span>Nelfie</strong>
-    <div id="loading">
-      <progress aria-labelledby="session"></progress>
+    <strong class="brand layout-cluster gap-half"><img src="/nelfie.png" alt="" width="52" height="52">Nelfie</strong>
+    <div id="loading" role="status">
+      <div class="ui-gradient-sweep" aria-hidden="true"></div>
+      読み込んでいます
     </div>
-    <div id="session" role="status">管理画面を読み込んでいます</div>
+    <div id="session" role="status"></div>
     <a id="login" class="ui-button-primary" href="/auth/login" hidden>Discord でログイン</a>
     <noscript>管理画面の操作には JavaScript が必要です。</noscript>
   </main>
   <div id="workspace" class="layout-sidebar-left gap-0" hidden>
     <aside class="area-sidebar">
-      <strong class="brand layout-cluster gap-half"><span data-icon="message-2" aria-hidden="true"></span>Nelfie</strong>
+      <strong class="brand layout-cluster gap-half"><img src="/nelfie.png" alt="" width="40" height="40">Nelfie</strong>
       <button id="guild" type="button" aria-haspopup="dialog" title="Guild を切り替える"></button>
       <nav class="ui-nav-bar" aria-label="メインメニュー">
         <a id="guild-link" href="/" data-icon="layout-dashboard"><span>Guild 管理</span></a>

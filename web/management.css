@@ -3,35 +3,39 @@
 #notifications [hidden], #dialog output:empty, #management output:empty, #plugin .field-error:empty { display: none !important; }
 
 /* Container queries use the actual Liner CSS font size and available width. */
-body { container: dashboard / inline-size; }
+body { container: dashboard / inline-size; margin: 0; }
 #workspace, #welcome, #dialog {
   --rail: 17.5rem;
   --gutter: clamp(1.25rem, 4vw, 4rem);
   overflow-wrap: anywhere;
 }
+/* Navigation already shows the loader. Do not cross-fade its snapshot over the new page. */
+@view-transition { navigation: none; }
+
+/* Reserve the same space before the Liner CSS preloads have finished. */
 #welcome {
+  --welcome-gap: var(--space-group, clamp(1rem, 3vw, 1.5rem));
   display: grid;
   min-height: 100dvh;
+  box-sizing: border-box;
   margin-inline: auto;
   max-width: 26rem;
   align-content: center;
   justify-items: center;
-  padding-block: var(--space-group);
+  padding-block: var(--welcome-gap);
   text-align: center;
-  gap: var(--space-group, 1rem);
+  gap: var(--welcome-gap);
 }
-#welcome .brand { font-size: 2rem; }
-#welcome .brand [data-icon]::after { width: 1.3em; }
-#session { font-size: .925rem; text-wrap: balance; }
-#loading {
-  width: min(100%, 15rem);
-  background: var(--color-bg-2);
-  border-radius: var(--button-radius);
+#welcome .brand { display: flex; align-items: center; gap: .5em; font-size: 2rem; }
+#loading, #session { font-size: .925rem; line-height: 1.75; text-wrap: balance; }
+#loading { width: min(100%, 15rem); }
+#loading .ui-gradient-sweep {
+  height: .3rem;
+  margin-block-end: var(--welcome-gap);
+  background: var(--color-bg-2, #282828);
+  border-radius: var(--button-radius, 1.5rem);
 }
-#loading progress { display: block; width: 100%; height: .3rem; }
-#loading.ui-gradient-sweep progress { background: transparent; }
-#loading.ui-gradient-sweep progress::-webkit-progress-bar { background: transparent; }
-
+#session:empty, #loading:not([hidden]) ~ :not(noscript), #workspace[hidden] + #notifications { display: none; }
 @media (scripting: none) { #loading, #session { display: none; } }
 
 #workspace { grid-template-columns: var(--rail) minmax(0, 1fr); min-height: 100dvh; }
@@ -72,7 +76,7 @@ body { container: dashboard / inline-size; }
   letter-spacing: -.025em;
 }
 #workspace .brand { padding-inline: .5rem; font-size: 1.55rem; }
-.brand [data-icon=message-2]:after { width: 2rem; color: var(--color-accent-2); }
+.brand img { width: 1.625em; height: 1.625em; border-radius: 50%; }
 :is(#welcome, #workspace, #dialog) [data-icon]:not(a,button) { display: inline-flex; flex-shrink: 0; }
 #workspace [data-icon=logout] { --ui-icon: url("/static/icons/logout.svg"); }
 #workspace [data-icon=user-circle] { --ui-icon: url("/static/icons/user-circle.svg"); }

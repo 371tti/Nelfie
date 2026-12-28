@@ -1,11 +1,11 @@
-// The native progress indicator paints even while Liner CSS and the session load.
+// Keep the loading screen visible while the dashboard styles and session load.
 const stylesReady = Promise.all([...document.querySelectorAll('link[as="style"]')].map(link =>
   new Promise((resolve, reject) => {
     link.onload = resolve
     link.onerror = () => reject(Error('スタイルを読み込めませんでした。'))
     link.rel = 'stylesheet'
   })
-)).then(() => document.getElementById('loading').classList.add('ui-gradient-sweep'))
+))
 
 const $ = selector => document.querySelector(selector)
 const registryPage = location.pathname === '/registry'
@@ -1315,11 +1315,12 @@ function publisherInfo(plugin) {
   const {good, bad} = plugin.stats.author_score
   const avatar = el('span', 'avatar', Array.from(author.name)[0])
   avatar.setAttribute('aria-hidden', 'true')
-  if (author.avatar) {
+  if (author.id === 'nelfie' || author.avatar) {
     const image = new Image(32, 32)
     image.alt = ''
     image.onload = () => avatar.replaceChildren(image)
-    image.src = 'https://cdn.discordapp.com/avatars/' + author.id.slice(8) + '/' + author.avatar + '.webp?size=64'
+    image.src = author.id === 'nelfie' ? '/nelfie.png'
+      : 'https://cdn.discordapp.com/avatars/' + author.id.slice(8) + '/' + author.avatar + '.webp?size=64'
   }
   return el('div', 'publisher layout-cluster gap-half', avatar,
     el('div', '', el('strong', '', author.name), el('small', '', '公開者の累計　Good ' + good + '　Bad ' + bad)))
@@ -1796,10 +1797,7 @@ function chooseFile() {
 async function start() {
   const [identity] = await Promise.all([api('/api/me'), stylesReady])
   me = identity
-  if (registryPage || me.admin) {
-    session.textContent = 'レジストリの権限を確認しています'
-    writable = await api('/api/registry/access')
-  }
+  if (registryPage || me.admin) writable = await api('/api/registry/access')
   if (moderation && !(me.admin && writable)) {
     location.replace('/registry')
     return
@@ -1866,7 +1864,6 @@ async function start() {
   search.oninput = filter.onchange = render
   upload.hidden = !me.local || registryPage || Boolean(pluginId)
   upload.onclick = chooseFile
-  session.textContent = (pluginId ? 'プラグイン設定' : $('#page-title').textContent) + 'を読み込んでいます'
   await loadGuild()
   if (me) {
     welcome.hidden = true
@@ -1880,8 +1877,6 @@ document.addEventListener('click', event => {
       link.hash || event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
   if (dialog.open) dialog.close()
   workspace.hidden = true
-  $('#login').hidden = true
-  session.textContent = 'ページを読み込んでいます'
   $('#loading').hidden = welcome.hidden = false
 })
 window.addEventListener('pageshow', event => {
