@@ -22,36 +22,127 @@ fn poem(lines: &[(&str, &str)]) -> Embed {
         .color(color)
 }
 
-// Punctuation and particles are hints, not a whitelist of sentence prefixes
-// and suffixes. All word-aligned windows compete, including those in prose.
-fn cut_score(read: &Reading, at: usize) -> i32 {
+// A nearby space must never compensate for cutting a word in two. The
+// boundaries of an embedded poem need stronger evidence than its line breaks.
+#[derive(Clone, Copy, Default)]
+struct Boundary {
+    start: Option<i32>,
+    line: Option<i32>,
+    end: Option<i32>,
+}
+
+fn boundary(read: &Reading, at: usize) -> Boundary {
     if read.boundary(at) {
-        return 8;
+        return Boundary {
+            start: Some(10),
+            line: Some(10),
+            end: Some(10),
+        };
     }
-    let (left, _) = read.slice(0, at).unwrap();
+    let Some((left, _)) = read.slice(0, at) else {
+        return Boundary::default();
+    };
     let (right, _) = read.slice(at, read.count()).unwrap();
-    if right.starts_with("って") || right.starts_with("です") || left.ends_with('だ') {
-        return 5;
+    if left.ends_with(katakana) && right.starts_with(katakana) {
+        return Boundary::default();
     }
-    if right.starts_with(katakana) {
-        return if left.ends_with(katakana) { -8 } else { 3 };
-    }
+
+    let mut cut = Boundary::default();
     if read.inside_word(at) {
-        return -14;
+        // A quoted copula can belong to a single kana entry (だって, だけど).
+        if left.ends_with('だ') && (right.starts_with("って") || right.starts_with("けど")) {
+            cut.end = Some(7);
+        }
+        // Reduplicated words such as のたりのたり can span two lines.
+        if right
+            .char_indices()
+            .skip(2)
+            .take(4)
+            .any(|(n, _)| left.ends_with(&right[..n]))
+        {
+            cut.line = Some(2);
+        }
+        return cut;
     }
-    if left.ends_with(['ね', 'よ']) || left.ends_with("かな") || left.ends_with("けり") {
-        return 5;
+    if ["って", "なんて", "らしい", "という", "みたい"]
+        .iter()
+        .any(|q| right.starts_with(q))
+    {
+        cut.end = Some(7);
+        return cut;
     }
-    if left.ends_with(['は', 'が', 'に', 'で', 'ば', 'と', 'も', 'を', 'や', 'へ']) {
-        return 3;
+    let particle = left.ends_with([
+        'は', 'が', 'に', 'で', 'ば', 'と', 'も', 'を', 'や', 'へ', 'て',
+    ]);
+    let closing =
+        left.ends_with(['だ', 'ね', 'よ']) || left.ends_with("かな") || left.ends_with("けり");
+    if closing
+        || (!particle
+            && right.starts_with(['を', 'が', 'で', 'と'])
+            && right.chars().nth(1).is_some())
+    {
+        cut.end = Some(3);
+    } else if !particle && (right.starts_with("して") || right.starts_with("する")) {
+        cut.end = Some(1);
     }
-    if right.starts_with(['は', 'が', 'に', 'を', 'の', 'っ', 'ん']) {
-        return -4;
+
+    // Do not strand a particle or inflection at the beginning of a line.
+    // A longer dictionary word such as もう is not the particle も.
+    let attached = !read.inside_word(at + 1)
+        && right.starts_with([
+            'は', 'が', 'に', 'の', 'も', 'を', 'へ', 'で', 'ば', 'て', 'だ', 'た', 'な', 'と',
+        ]);
+    let prefix = left.ends_with(['再', '未', '第', '各', '超', '新', '全', 'お', 'ご'])
+        && right.starts_with(kanji);
+    if attached
+        || prefix
+        || right.starts_with("です")
+        || right.starts_with("ます")
+        || right.starts_with("から")
+    {
+        return cut;
     }
-    if right.starts_with(kanji) && !left.ends_with(kanji) {
-        return 2;
+    let change = right.starts_with(kanji) && !left.ends_with(kanji) || right.starts_with(katakana);
+    let score = if particle || closing {
+        4
+    } else if change {
+        3
+    } else {
+        1
+    };
+    cut.line = Some(score);
+    if particle
+        || closing
+        || right.starts_with(kanji)
+        || right.starts_with(katakana)
+        || read.inside_word(at - 1)
+    {
+        cut.start = Some(score);
     }
-    0
+    cut
+}
+
+fn boundaries(read: &Reading) -> Vec<Boundary> {
+    let mut cuts: Vec<_> = (0..=read.count()).map(|at| boundary(read, at)).collect();
+    // A whole transcription can be katakana. Look for a particle or sentence
+    // ending before allowing line breaks inside a continuous run. Long foreign
+    // names and product names can have exactly 17 mora on their own.
+    for &(from, to) in read.katakana_runs() {
+        let range = read.counts(from, to).unwrap();
+        if !range.contains(&17) && !range.contains(&31) {
+            continue;
+        }
+        let (_, kana) = read.slice(from, to).unwrap();
+        if !kana.contains(['は', 'が', 'に', 'の', 'や', 'を'])
+            && !kana.ends_with(['だ', 'ね', 'よ', 'な', 'る', 'す'])
+        {
+            continue;
+        }
+        for cut in &mut cuts[from + 1..to] {
+            cut.line = Some(1);
+        }
+    }
+    cuts
 }
 
 // Work backwards from the end of the meter. Keep only the best continuation
@@ -62,11 +153,18 @@ struct Meter<const N: usize> {
     lengths: [usize; N],
 }
 
-fn meters<const N: usize>(
-    read: &Reading,
-    scores: &[i32],
+struct Candidate<'a> {
+    score: i32,
+    lines: Vec<(&'a str, &'a str)>,
+    whole: bool,
+}
+
+fn best_meter<'a, const N: usize>(
+    read: &'a Reading,
+    cuts: &[Boundary],
     pattern: [usize; N],
-) -> Vec<Option<Meter<N>>> {
+    automatic: bool,
+) -> Option<Candidate<'a>> {
     let mut paths = vec![
         Some(Meter {
             score: 0,
@@ -82,74 +180,78 @@ fn meters<const N: usize>(
                     let end = start + len;
                     let mut path = paths[end]?;
                     path.lengths[index] = len;
-                    path.score += scores[end] - 5 * len.abs_diff(target) as i32;
+                    let score = if index + 1 == N {
+                        cuts[end].end
+                    } else {
+                        cuts[end].line
+                    }?;
+                    path.score += score - 5 * len.abs_diff(target) as i32;
                     Some(path)
                 })
                 .max_by_key(|path| path.score);
         }
     }
-    paths
+    let mut best: Option<Candidate> = None;
+    for (start, path) in paths.into_iter().enumerate() {
+        let (Some(path), Some(head)) = (path, cuts[start].start) else {
+            continue;
+        };
+        let score = path.score + head;
+        if best.as_ref().is_some_and(|prev| score <= prev.score) {
+            continue;
+        }
+        let Some(lines) = read.lines(start, &path.lengths) else {
+            continue;
+        };
+        let end = start + path.lengths.iter().sum::<usize>();
+        let (surface, kana) = read.slice(start, end).unwrap();
+        let whole = start == 0 && end == read.count();
+        if surface.len() > 96 * 3 || ((automatic || !whole) && nelfie_kotoba::repeating(kana)) {
+            continue;
+        }
+        best = Some(Candidate {
+            score,
+            lines: Vec::from(lines),
+            whole,
+        });
+    }
+    best
 }
 
 fn find(text: &str, tanka: bool, automatic: bool) -> Option<(String, Embed)> {
     let mut best = None;
     let mut best_score = i32::MIN;
-    for read in Reading::phrases(text) {
+    for read in Reading::sentences(text) {
         let range = read.counts(0, read.count()).unwrap();
         if *range.end() < 17 {
             continue;
         }
-        let scores: Vec<_> = (0..=read.count())
-            .map(|i| {
-                if read.slice(0, i).is_some() {
-                    cut_score(&read, i)
-                } else {
-                    0
-                }
-            })
-            .collect();
-        let long = ((tanka && *range.end() >= 31) || range.contains(&31))
-            .then(|| meters(&read, &scores, [5, 7, 5, 7, 7]));
-        for (start, short) in meters(&read, &scores, [5, 7, 5]).into_iter().enumerate() {
-            let Some(short) = short else { continue };
-            let Some(three) = read.lines(start, &short.lengths) else {
-                continue;
-            };
-            let mut lines = &three[..];
-            let mut score = short.score;
-            let mut end = start + short.lengths.iter().sum::<usize>();
-            let five;
-            if let Some(path) = long.as_ref().and_then(|paths| paths[start])
-                && path.score > score
-                && let Some(candidate) = read.lines(start, &path.lengths)
-            {
-                let last = start + path.lengths.iter().sum::<usize>();
-                if tanka {
-                    five = candidate;
-                    lines = &five;
-                    score = path.score;
-                    end = last;
-                } else if start == 0 && last == read.count() {
-                    continue;
-                }
-            }
-            score += scores[start];
-            if score <= best_score || (score < 0 && read.count() != end - start) {
-                continue;
-            }
-            let (surface, kana) = read.slice(start, end).unwrap();
-            if surface.len() > 96 * 3
-                || ((automatic || read.count() > end - start) && nelfie_kotoba::repeating(kana))
-            {
-                continue;
-            }
-            let verse = lines
+        let cuts = boundaries(&read);
+        let long = if (tanka && *range.end() >= 31) || range.contains(&31) {
+            best_meter(&read, &cuts, [5, 7, 5, 7, 7], automatic)
+        } else {
+            None
+        };
+        if !tanka && long.as_ref().is_some_and(|verse| verse.whole) {
+            continue;
+        }
+        let short = best_meter(&read, &cuts, [5, 7, 5], automatic);
+        let Some(candidate) = short
+            .into_iter()
+            .chain(long.filter(|_| tanka))
+            .max_by_key(|verse| verse.score)
+        else {
+            continue;
+        };
+        if candidate.score > best_score {
+            let verse = candidate
+                .lines
                 .iter()
                 .map(|(line, _)| *line)
                 .collect::<Vec<_>>()
                 .join("\n");
-            best = Some((verse, poem(lines)));
-            best_score = score;
+            best = Some((verse, poem(&candidate.lines)));
+            best_score = candidate.score;
         }
     }
     best
@@ -352,6 +454,27 @@ mod tests {
                 "彼が言うには夏草や兵どもが夢の跡らしいね",
                 "夏草や\n兵どもが\n夢の跡",
             ),
+            (
+                "このあとに窓際で猫が寝ている昼下がりを書いて",
+                "窓際で\n猫が寝ている\n昼下がり",
+            ),
+            (
+                "これはﾈﾙﾏｴﾆﾄﾞｳｶﾞｦﾋﾄﾂﾓｳｱｻﾀﾞというやつ",
+                "ネルマエニ\nドウガヲヒトツ\nモウアサダ",
+            ),
+            ("夏の朝蝉の声聞く学校で", "夏の朝\n蝉の声聞く\n学校で"),
+            (
+                "春の海ひねもすのたりのたりかな",
+                "春の海\nひねもすのたり\nのたりかな",
+            ),
+            (
+                "また明日そう言いながら夜が明ける",
+                "また明日\nそう言いながら\n夜が明ける",
+            ),
+            (
+                "行こうよとさそった僕が寝坊した",
+                "行こうよと\nさそった僕が\n寝坊した",
+            ),
         ] {
             for (tanka, automatic) in [(false, true), (true, false)] {
                 assert_eq!(
@@ -360,6 +483,24 @@ mod tests {
                     "{input}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn accidental_mora_counts_do_not_override_word_and_sentence_boundaries() {
+        for input in [
+            "今日の晩ご飯はどうしようかなあ",
+            "みんなでたのしくおしゃべりしましょう",
+            "いつもお世話になっております。先日はありがとうございました。",
+            "これはどういう意味ですか？わからないので教えてください。",
+            "川柳検知の品質が悪すぎるのと画像取得でほとんど毎回エラーおこしてる",
+            "このチャンネルでのみ反応するように設定したい",
+            "マイクロソフトウィンドウズアップデート",
+            "インターネットブラウザのキャッシュを削除してパソコンを再起動してみてください",
+            "寝る前に。動画をひとつもう朝だ",
+            "寝る前に||秘密。動画をひとつもう朝だ||",
+        ] {
+            assert!(find(input, false, true).is_none(), "{input}");
         }
     }
 

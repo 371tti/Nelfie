@@ -2,7 +2,7 @@ use crate::provider::{models, summarize};
 use nelfie_sdk::{CommandResponse as Reply, Context, SavedReply};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const COMPACT_BYTES: usize = 320 << 10;
 const HISTORY_BYTES: usize = 448 << 10;
@@ -231,7 +231,50 @@ impl History {
             .join("\n")
     }
 
-    pub fn input(&self, guild_note: &str, profile: &str, question: &Question) -> Vec<Value> {
+    // Ask the host about the newest references, including generated previews.
+    // The original handles stay in storage in case a failed fetch can be retried.
+    pub fn recent_images(&self) -> Vec<&str> {
+        let mut seen = BTreeSet::new();
+        self.info
+            .values()
+            .rev()
+            .flat_map(|turn| turn.generated.iter().rev().chain(turn.user.iter().rev()))
+            .filter(|id| seen.insert(*id))
+            .take(12)
+            .map(String::as_str)
+            .collect()
+    }
+
+    pub fn input(
+        &self,
+        guild_note: &str,
+        profile: &str,
+        question: &Question,
+        available: &[String],
+    ) -> Vec<Value> {
+        // A reply may point to an attachment already recorded as a normal post.
+        // Show it once, under the latest request, rather than consuming two slots.
+        let mut remaining: BTreeSet<_> = available
+            .iter()
+            .filter(|id| !question.info.user.contains(id))
+            .collect();
+        let mut selected = BTreeMap::new();
+        for (&index, info) in self.info.iter().rev() {
+            if remaining.is_empty() {
+                break;
+            }
+            let mut select = |ids: &[String]| {
+                ids.iter()
+                    .filter(|id| remaining.remove(*id))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let generated = select(&info.generated);
+            let user = select(&info.user);
+            if !generated.is_empty() || !user.is_empty() {
+                selected.insert(index, (user, generated));
+            }
+        }
         let mut input = Vec::new();
         if !self.summary.is_empty() {
             input.push(json!({"role":"user","content":format!("以前の会話の要約（古い順、message_ids は参照元）\n{}",json!(self.summary))}));
@@ -247,12 +290,13 @@ impl History {
         let mut previous = None;
         for (index, (user, assistant)) in self.turns.iter().enumerate() {
             let info = self.info.get(&index);
-            push_user(&mut input, &mut previous, user, info);
+            let (images, generated) = selected.remove(&index).unwrap_or_default();
+            push_user(&mut input, &mut previous, user, info, &images);
             if !assistant.is_empty() {
                 input.push(json!({"role":"assistant","content":assistant}));
             }
-            if let Some(pair) = info.filter(|m| !m.generated.is_empty()) {
-                input.push(json!({"role":"user","content":"直前の回答で Bot が生成した添付画像（参考資料）","images":pair.generated}));
+            if !generated.is_empty() {
+                input.push(json!({"role":"user","content":"直前の回答で Bot が生成した添付画像（参考資料）","images":generated}));
             }
         }
         // Only the current turn uses the selected notes. Keep the shared prefix
@@ -265,6 +309,7 @@ impl History {
             &mut previous,
             &question.text,
             Some(&question.info),
+            &question.info.user,
         );
         input
     }
@@ -319,6 +364,7 @@ fn push_user(
     previous: &mut Option<u64>,
     text: &str,
     info: Option<&TurnInfo>,
+    images: &[String],
 ) {
     if let Some(minute) = info.and_then(|m| m.minute)
         && previous.replace(minute) != Some(minute)
@@ -327,8 +373,11 @@ fn push_user(
         input.push(json!({"role":"user","content":format!("{:02}:{:02}", jst/60, jst%60)}));
     }
     let mut message = json!({"role":"user","content":text});
-    if let Some(info) = info.filter(|m| !m.user.is_empty()) {
-        message["images"] = json!(info.user);
+    if !images.is_empty() {
+        message["images"] = json!(images);
+    }
+    if info.is_some_and(|turn| turn.user.len() > images.len()) {
+        message["content"] = json!(format!("{text}\n[過去の添付画像を一部またはすべて省略]"));
     }
     input.push(message);
 }

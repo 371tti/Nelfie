@@ -1600,6 +1600,98 @@ async fn ordinary_channel_posts_keep_only_opaque_images_and_do_not_invoke_ai() -
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires the Rust wasm32-unknown-unknown target"]
+async fn direct_and_replied_images_reach_the_provider_once_even_after_passive_collection()
+-> Result<()> {
+    use crate::app::Turn;
+    use axum::routing::get;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let dir = tempfile::tempdir()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (tx, mut requests) = mpsc::unbounded_channel();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(3, 2).write_to(&mut png, image::ImageFormat::Png)?;
+    let png = png.into_inner();
+    let image = json!({
+        "id":"5","filename":"x.png","content_type":"image/png","size":png.len(),
+        "url":"https://cdn.discordapp.com/attachments/10/5/x.png?hm=signature","proxy_url":""
+    });
+    let movie = json!({
+        "id":"6","filename":"long.mp4","content_type":"video/mp4","size":9000000,
+        "url":"https://cdn.discordapp.com/attachments/10/6/long.mp4","proxy_url":""
+    });
+    let broken = json!({
+        "id":"7","filename":"broken.png","content_type":"image/png","size":8,
+        "url":"https://cdn.discordapp.com/attachments/10/7/broken.png","proxy_url":""
+    });
+    let expected = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+    let server = Router::new()
+        .route("/attachments/10/5/x.png", get(move || async move { png }))
+        .route(
+            "/attachments/10/7/broken.png",
+            get(|| async { b"\x89PNG\r\n\x1a\n".to_vec() }),
+        )
+        .route(
+            "/v1/responses",
+            post(move |Json(body): Json<Value>| {
+                let tx = tx.clone();
+                async move {
+                    tx.send(body).unwrap();
+                    Json(
+                        json!({"status":"completed","output":[{"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":"返事"}]}]}),
+                    )
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let mut app = App::open(dir.path().into(), &[42], false, Default::default())?;
+    Arc::get_mut(&mut app.0).unwrap().responses.endpoint =
+        format!("http://{addr}/v1/responses").parse()?;
+    app.set_message_content(true);
+    install_chat(&app)?;
+    run(&app, 1, 10, "chat enable", &[]).await?;
+    let original = |passive| -> Result<Turn> {
+        Ok(Turn {
+            message_id: Some(884),
+            text: "この画像は？".into(),
+            passive,
+            test_cdn: Some(addr),
+            attachments: serde_json::from_value(json!([broken, image, movie]))?,
+            ..Default::default()
+        })
+    };
+    app.mention(42, 10, 2, original(true)?, pending()).await?;
+    assert!(requests.is_empty());
+    let reply = Turn {
+        message_id: Some(885),
+        reply_id: Some(884),
+        text: "この画像は？".into(),
+        reply_images: original(false)?.attachments,
+        test_cdn: Some(addr),
+        ..Default::default()
+    };
+    for turn in [reply, original(false)?] {
+        let Some(Reply::Text(reply)) = app.mention(42, 10, 2, turn, pending()).await? else {
+            panic!("missing answer")
+        };
+        assert!(
+            reply.contains("1 件省略") && reply.contains("返事"),
+            "{reply}"
+        );
+        let request = requests.try_recv()?;
+        let input = request["input"].as_array().unwrap();
+        let last = &input.last().unwrap()["content"];
+        assert_eq!(last[1]["image_url"], expected);
+        assert_eq!(request.to_string().matches("data:image/").count(), 1);
+        assert!(!request.to_string().contains("hm=signature"));
+        run(&app, 1, 10, "chat clear", &[]).await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod quote {
     use crate::{

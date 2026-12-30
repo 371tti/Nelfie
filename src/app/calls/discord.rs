@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use twilight_model::{id::Id, user::User, util::ImageHash};
+use twilight_model::{channel::Attachment, id::Id, user::User, util::ImageHash};
 
 fn avatar_path(guild: u64, user: &User, local: Option<ImageHash>) -> String {
     if let Some(hash) = local {
@@ -108,52 +108,78 @@ impl Access {
             "display":nick.or(user.global_name.as_deref()).unwrap_or(&user.name),"avatar":avatar}))
     }
 
-    pub(super) async fn discord(&self, op: &str, args: Value) -> Result<Data> {
-        if op == policy::UPLOADS {
-            let mut uploads = Vec::new();
-            if let Some(turn) = &self.turn {
-                let include_images = args["include_images"] == true;
-                let channel = self.channel.context("チャンネルがありません")?;
-                let mut total = 0;
-                for file in turn.attachments.iter().chain(&turn.reply_images) {
-                    if !include_images && image_media(file).is_some() {
-                        continue;
+    async fn upload(
+        &self,
+        channel: u64,
+        file: &Attachment,
+        count: usize,
+        total: u64,
+    ) -> Result<Value> {
+        ensure!(
+            file.size <= nelfie_document::FILE_LIMIT as u64 && count < nelfie_document::COUNT,
+            UserError("添付は1件4 MiB、12件までです。".into())
+        );
+        ensure!(
+            total + file.size <= nelfie_document::TOTAL_LIMIT as u64,
+            UserError("添付の合計は8 MiBまでです。".into())
+        );
+        let url = cdn_url(channel, file)?;
+        let bytes = fetch(&self.app.0.responses.client, url)
+            .await
+            .map_err(|_| UserError("添付ファイルを取得できませんでした。".into()))?;
+        ensure!(
+            bytes.len() as u64 == file.size,
+            UserError("Discord の添付サイズが一致しません。".into())
+        );
+        let media = file
+            .content_type
+            .as_deref()
+            .unwrap_or("application/octet-stream")
+            .split(';')
+            .next()
+            .unwrap()
+            .trim();
+        let id = self
+            .put_file(file.filename.clone(), media.into(), bytes)
+            .map_err(UserError)?;
+        Ok(json!({"name":file.filename,"media":media,"file":id,"size":file.size}))
+    }
+
+    async fn uploads(&self, args: &Value) -> Result<Data> {
+        let include_images = args["include_images"] == true;
+        let report = args["report_omissions"] == true;
+        let mut files = Vec::new();
+        let mut omitted = Vec::new();
+        if let Some(turn) = &self.turn {
+            let channel = self.channel.context("チャンネルがありません")?;
+            let mut total = 0;
+            for file in turn.attachments.iter().chain(&turn.reply_images) {
+                if !include_images && image_media(file).is_some() {
+                    continue;
+                }
+                match self.upload(channel, file, files.len(), total).await {
+                    Ok(upload) => {
+                        total += file.size;
+                        files.push(upload);
                     }
-                    ensure!(
-                        file.size <= nelfie_document::FILE_LIMIT as u64
-                            && uploads.len() < nelfie_document::COUNT,
-                        UserError("添付は1件4 MiB、12件までです。".into())
-                    );
-                    total += file.size;
-                    ensure!(
-                        total <= nelfie_document::TOTAL_LIMIT as u64,
-                        UserError("添付の合計は8 MiBまでです。".into())
-                    );
-                    let url = cdn_url(channel, file)?;
-                    let bytes = fetch(&self.app.0.responses.client, url)
-                        .await
-                        .map_err(|_| UserError("添付ファイルを取得できませんでした。".into()))?;
-                    ensure!(
-                        bytes.len() as u64 == file.size,
-                        "Discord の添付サイズが一致しません"
-                    );
-                    let media = file
-                        .content_type
-                        .as_deref()
-                        .unwrap_or("application/octet-stream")
-                        .split(';')
-                        .next()
-                        .unwrap()
-                        .trim();
-                    let id = self
-                        .put_file(file.filename.clone(), media.into(), bytes)
-                        .map_err(UserError)?;
-                    uploads.push(
-                        json!({"name":file.filename,"media":media,"file":id,"size":file.size}),
-                    );
+                    // A document render requires every input. Chat can still use the
+                    // other attachments, provided it reports the missing files.
+                    Err(error) if report => omitted.push(error.downcast::<UserError>()?.0),
+                    Err(error) => return Err(error),
                 }
             }
-            return Ok(Data::Json(serde_json::to_string(&uploads)?));
+        }
+        let result = if report {
+            json!({"files":files,"omitted":omitted})
+        } else {
+            Value::Array(files)
+        };
+        Ok(Data::Json(result.to_string()))
+    }
+
+    pub(super) async fn discord(&self, op: &str, args: Value) -> Result<Data> {
+        if op == policy::UPLOADS {
+            return self.uploads(&args).await;
         }
         let http = self
             .http

@@ -352,8 +352,15 @@ impl Access {
             !self.context_read.swap(true, Ordering::Relaxed),
             "会話の情報は一度だけ取得できます"
         );
-        let context = if let Some(turn) = &self.turn {
-            let previous = if arguments["restore_images"] == true && scope.private.is_none() {
+        let options: super::turn::ImageOptions = serde_json::from_value(arguments)?;
+        if let Some(ids) = &options.history_images {
+            ensure!(
+                ids.len() <= super::turn::MAX_INPUT_IMAGES,
+                "履歴画像が多すぎます"
+            );
+        }
+        let mut context = if let Some(turn) = &self.turn {
+            let previous = if options.restore_images && scope.private.is_none() {
                 let state = self.app.guild(self.guild)?;
                 self.current(&state)?
                     .saved
@@ -369,16 +376,26 @@ impl Access {
                 .0
                 .images
                 .context(
-                    |url| super::turn::fetch(&self.app.0.responses.client, url),
+                    |url| super::turn::fetch_image(&self.app.0.responses.client, url),
                     scope,
                     turn,
-                    arguments["reply_images"] == true,
+                    &options,
                     previous,
                 )
                 .await?
         } else {
-            serde_json::json!({"metadata":"","images":[]})
+            serde_json::json!({"metadata":"","images":[],"omitted":[]})
         };
+        if let Some(history) = options.history_images {
+            let current = context["images"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str);
+            let ids = current.chain(history.iter().map(String::as_str));
+            context["available_images"] =
+                serde_json::to_value(self.app.0.images.available(scope, ids))?;
+        }
         Ok(Data::Json(context.to_string()))
     }
 

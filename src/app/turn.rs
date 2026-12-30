@@ -3,11 +3,12 @@
 use super::{Actor, App, Invocation, policy, revision};
 use crate::services::UserError;
 mod discord;
+mod vision;
 use anyhow::{Result, ensure};
 use axum::body::Bytes;
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub(super) use discord::{ImageOptions, cdn_url, fetch, fetch_image};
 pub(crate) use discord::{ImageSource, image_media};
-pub(super) use discord::{cdn_url, fetch};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -24,6 +25,8 @@ pub(crate) struct Turn {
     pub passive: bool,
     pub metadata: String,
     pub attachments: Vec<Attachment>,
+    #[cfg(test)]
+    pub test_cdn: Option<std::net::SocketAddr>,
     pub reply_images: Vec<Attachment>,
     pub message_id: Option<u64>,
     pub reply_id: Option<u64>,
@@ -129,6 +132,7 @@ impl Conversations {
 }
 
 pub(super) const MAX_INPUT_IMAGES: usize = 12;
+const MAX_INPUT_BYTES: usize = 24 << 20;
 const MAX_IMAGE: usize = 4 << 20;
 const CACHE_BYTES: usize = 64 << 20;
 const TTL: Duration = Duration::from_secs(30 * 60);
@@ -209,10 +213,34 @@ impl Images {
         });
     }
 
+    // Only return handles the caller supplied or received for this turn.
+    // Reserve space for the question before considering the newest history.
+    pub(super) fn available<'a>(
+        &self,
+        scope: &Scope,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> Vec<&'a str> {
+        let mut budget = MAX_INPUT_BYTES;
+        let mut available = Vec::new();
+        for id in ids {
+            if !available.contains(&id)
+                && let Some((_, bytes)) = self.lookup(scope, id)
+                && bytes.len() <= budget
+            {
+                budget -= bytes.len();
+                available.push(id);
+                if available.len() == MAX_INPUT_IMAGES {
+                    break;
+                }
+            }
+        }
+        available
+    }
+
     // Resolve only typed image parts, newest first. Old images may have expired
     // or been evicted. Their captions and editable source remain usable.
     pub(super) fn resolve(&self, scope: Option<&Scope>, request: &mut Value) -> Result<()> {
-        let mut budget = 24 << 20;
+        let mut budget = MAX_INPUT_BYTES;
         let mut remaining = MAX_INPUT_IMAGES;
         let Some(input) = request.get_mut("input").and_then(Value::as_array_mut) else {
             return Ok(());
@@ -340,7 +368,13 @@ mod tests {
                 "id":"5","filename":"x.png","content_type":"image/png","size":45,"url":url,"proxy_url":""
             }])).unwrap(),..Default::default()};
             let error = images
-                .context(|url| fetch(&client, url), &scope, &turn, false, vec![])
+                .context(
+                    |url| fetch(&client, url),
+                    &scope,
+                    &turn,
+                    &ImageOptions::default(),
+                    vec![],
+                )
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("確認できません"));

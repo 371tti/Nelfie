@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use twilight_model::{
     channel::{
         Message,
-        message::{AllowedMentions, MessageType},
+        message::{AllowedMentions, MessageFlags, MessageType},
     },
     id::{
         Id,
@@ -54,12 +54,23 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message, collect: bool) -> Op
         || !matches!(msg.kind, MessageType::Regular | MessageType::Reply)
         || msg
             .flags
-            .is_some_and(|f| f.contains(twilight_model::channel::message::MessageFlags::EPHEMERAL))
+            .is_some_and(|f| f.contains(MessageFlags::EPHEMERAL))
     {
         return None;
     }
     let parent = msg.referenced_message.as_deref().filter(|p| {
-        msg.kind == MessageType::Reply && p.channel_id == msg.channel_id && p.webhook_id.is_none()
+        msg.kind == MessageType::Reply
+            && p.channel_id == msg.channel_id
+            && p.guild_id.is_none_or(|id| id.get() == guild)
+            && !p.flags.is_some_and(|f| f.contains(MessageFlags::EPHEMERAL))
+            // Public command responses are sent through the application's webhook.
+            // Never accept an arbitrary webhook as a reply source.
+            && p.webhook_id.is_none_or(|webhook| {
+                p.author.bot
+                    && p.author.id.get() == bot
+                    && webhook.get() == bot
+                    && p.application_id.is_some_and(|id| id.get() == bot)
+            })
     });
     let reply = parent.is_some_and(|p| p.author.id.get() == bot);
     let mentioned = msg.mentions.iter().any(|u| u.id.get() == bot);
@@ -83,6 +94,7 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message, collect: bool) -> Op
     let reply_images: Vec<_> = parent
         .into_iter()
         .flat_map(|p| &p.attachments)
+        .filter(|file| !file.ephemeral)
         .cloned()
         .collect();
     if text.is_empty() && reply_images.is_empty() && msg.attachments.is_empty() {
@@ -430,6 +442,55 @@ mod tests {
         msg.author.bot = false;
         msg.webhook_id = Some(Id::new(2));
         assert!(incoming(1, 42, &msg, false).is_none());
+    }
+
+    #[test]
+    fn replies_use_images_from_our_public_interaction_responses_only() {
+        let mut parent = message();
+        parent.id = Id::new(99);
+        parent.kind = MessageType::ChatInputCommand;
+        parent.author.id = Id::new(42);
+        parent.author.bot = true;
+        parent.application_id = Some(Id::new(42));
+        parent.webhook_id = Some(Id::new(42));
+        parent.attachments = serde_json::from_value(json!([
+            {"id":"5","filename":"plot.png","content_type":"image/png","size":45,
+             "url":"https://cdn.discordapp.com/attachments/9/5/plot.png","proxy_url":""}
+        ]))
+        .unwrap();
+        let mut msg = message();
+        msg.kind = MessageType::Reply;
+        msg.referenced_message = Some(Box::new(parent.clone()));
+        let turn = incoming(1, 42, &msg, true).unwrap();
+        assert!(!turn.passive);
+        assert_eq!(turn.reply_id, Some(99));
+        assert_eq!(turn.reply_images.len(), 1);
+
+        // Even an explicit mention must not import an ineligible parent's text or files.
+        msg.content = "<@42> これを説明して".into();
+        msg.mentions = serde_json::from_value(json!([
+            {"id":"42","username":"bot","discriminator":"0","public_flags":0}
+        ]))
+        .unwrap();
+        let check = |change: fn(&mut Message)| {
+            let mut source = parent.clone();
+            change(&mut source);
+            let mut reply = msg.clone();
+            reply.referenced_message = Some(Box::new(source));
+            let turn = incoming(1, 42, &reply, true).unwrap();
+            assert!(turn.reply_id.is_none() && turn.reply_images.is_empty());
+        };
+        check(|p| p.author.id = Id::new(7));
+        check(|p| p.webhook_id = Some(Id::new(7)));
+        check(|p| p.application_id = None);
+        check(|p| p.application_id = Some(Id::new(7)));
+        check(|p| p.guild_id = Some(Id::new(2)));
+        check(|p| p.channel_id = Id::new(11));
+        check(|p| p.flags = Some(MessageFlags::EPHEMERAL));
+
+        parent.attachments[0].ephemeral = true;
+        msg.referenced_message = Some(Box::new(parent));
+        assert!(incoming(1, 42, &msg, true).unwrap().reply_images.is_empty());
     }
 
     #[test]

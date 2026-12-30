@@ -128,13 +128,12 @@ impl<'a> Session<'a> {
             name,
             arguments,
         } = call;
-        // Keep the model's labels in history. Only the invocation receives file handles.
         let output =
             match resolved.and_then(|args| ctx.call(&name, args.as_ref().unwrap_or(&arguments))) {
                 Ok(ApiOutput::Attachment(file)) => {
-                    self.draft
-                        .sources
-                        .push(json!({"name":name,"arguments":arguments}));
+                    self.draft.sources.push(
+                        json!({"name":name,"arguments":self.inputs.saved_args(&name, arguments)}),
+                    );
                     return self.attach(ctx, id, file);
                 }
                 Ok(ApiOutput::Json(data)) if data.len() <= 8192 => {
@@ -193,6 +192,9 @@ impl<'a> Session<'a> {
             Ok(text) => text,
             Err(reason) => return Ok(Completion::Empty(reason)),
         };
+        if !self.inputs.notice.is_empty() {
+            history = fit(&format!("{}\n{history}", self.inputs.notice));
+        }
         let reply = if let Some(first) = files.first() {
             ctx.caption(first, &history)?;
             let source = Value::Array(sources).to_string();

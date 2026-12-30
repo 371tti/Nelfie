@@ -71,6 +71,13 @@ enum Gap {
     Quote,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    Whole,
+    Fragments,
+    Sentences,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Cut {
     surface: usize,
@@ -214,7 +221,8 @@ impl Reading {
         Some(())
     }
 
-    fn scan(mut text: &str, whole: bool) -> Option<Vec<Self>> {
+    fn scan(mut text: &str, mode: Scan) -> Option<Vec<Self>> {
+        let whole = mode == Scan::Whole;
         let mut out = Vec::new();
         let mut read = Self::empty();
         let mut chars = Vec::new();
@@ -246,7 +254,8 @@ impl Reading {
             }
             let hidden = skip_markup(text);
             text = hidden.unwrap_or(&text[c.len_utf8()..]);
-            if hidden.is_none() && !c.is_whitespace() {
+            let stop = mode == Scan::Sentences && "。！？!?「」『』".contains(c);
+            if hidden.is_none() && !c.is_whitespace() && !stop {
                 match get_general_category(c).abbreviation() {
                     "Cf" | "Mn" | "Me" => continue,
                     category if category.starts_with(['P', 'S']) => {
@@ -279,11 +288,17 @@ impl Reading {
         if text.chars().nth(96).is_some() {
             return None;
         }
-        Self::scan(text, true)?.pop()
+        Self::scan(text, Scan::Whole)?.pop()
     }
 
     pub fn phrases(text: &str) -> impl Iterator<Item = Self> {
-        Self::scan(text, false).unwrap().into_iter()
+        Self::scan(text, Scan::Fragments).unwrap().into_iter()
+    }
+
+    // Keep sentence and quotation boundaries out of verse windows. Splitting
+    // after recognising Discord markup keeps hidden sentences hidden.
+    pub fn sentences(text: &str) -> impl Iterator<Item = Self> {
+        Self::scan(text, Scan::Sentences).unwrap().into_iter()
     }
 
     pub fn slice(&self, from: usize, to: usize) -> Option<(&str, &str)> {
@@ -359,6 +374,10 @@ impl Reading {
 
     pub fn inside_word(&self, n: usize) -> bool {
         self.inside_word.binary_search(&n).is_ok()
+    }
+
+    pub fn katakana_runs(&self) -> &[(usize, usize)] {
+        &self.katakana_runs
     }
 
     pub fn boundary(&self, n: usize) -> bool {
@@ -544,6 +563,9 @@ mod tests {
             ("北海道", "ほっかいどう", 6),
             ("法隆寺", "ほうりゅうじ", 5),
             ("雪が降る", "ゆきがふる", 5),
+            ("朝が来た", "あさがきた", 5),
+            ("夜が明ける", "よがあける", 5),
+            ("蝉の声聞く", "せみのこえきく", 7),
             ("桜が咲いた", "さくらがさいた", 7),
             ("ｷｬｯﾁ", "きゃっち", 3),
             ("猫🐱", "ねこ", 2),

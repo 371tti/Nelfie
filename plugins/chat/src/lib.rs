@@ -20,7 +20,7 @@ mod commands {
         fit,
         memory::{Channel, History, Question, load},
         profile::{Learner, Profile},
-        provider::{Completion, Request, generate, models},
+        provider::{Completion, FileInputs, Request, generate, models},
     };
     use nelfie_sdk::{CommandResponse as Reply, Context, SavedReply};
     use serde_json::json;
@@ -31,6 +31,8 @@ mod commands {
         passive: bool,
         metadata: String,
         images: Vec<String>,
+        available_images: Vec<String>,
+        omitted: Vec<String>,
     }
 
     fn answer(
@@ -43,32 +45,27 @@ mod commands {
     ) -> Result<Reply, String> {
         let started = nelfie_sdk::monotonic_time();
         let message = message.trim();
+        let mut channel: Channel = load(&ctx.channel)?;
+        let mut history = History::open(ctx, &mut channel, private)?;
+        if reset {
+            history.remove(history.turns.len());
+            history.note.clear();
+            history.summary.clear();
+        }
         let discord: DiscordContext = ctx.json(
             "discord.context",
-            &json!({"reply_images":true,"restore_images":true}),
+            &json!({"reply_images":true,"restore_images":true,"report_omissions":true,"history_images":history.recent_images()}),
         )?;
         if discord.passive {
             if message.is_empty() && discord.images.is_empty() {
                 return Ok(Reply::Ignore);
             }
-            let mut channel = load(&ctx.channel)?;
-            let history = History::open(ctx, &mut channel, false)?;
             let question = Question::new(message, &discord.metadata, discord.images)?;
             return history.record(ctx, channel, question);
         }
-        let uploads = if choice == "off" {
-            vec![]
-        } else {
-            ctx.uploads(false)?
-        };
-        let message = if message.is_empty() && !uploads.is_empty() {
-            "添付ファイルを確認してください。"
-        } else {
-            message
-        };
-        if (message.is_empty() && discord.images.is_empty()) || message.chars().count() > 2000 {
+        if message.chars().count() > 2000 {
             return Ok(Reply::Text(
-                "2000 文字以内のメッセージか画像を送ってください。".into(),
+                "メッセージは 2000 文字以内で送ってください。".into(),
             ));
         }
         let mut tools = if choice == "off" { vec![] } else { ctx.apis()? };
@@ -83,15 +80,21 @@ mod commands {
                 ));
             }
         }
-        let mut channel: Channel = load(&ctx.channel)?;
+        let mut files = FileInputs::for_tools(&mut tools);
+        let mut uploads = files.uploads(ctx)?;
+        uploads.omitted.extend(discord.omitted);
+        let message = if message.is_empty() && !uploads.files.is_empty() {
+            "添付ファイルを確認してください。"
+        } else if message.is_empty() && discord.images.is_empty() {
+            let reason = uploads.omitted.into_iter().next().unwrap_or_else(|| {
+                "メッセージか画像を送ってください。ほかの添付ファイルにはファイル対応のツールが必要です。".into()
+            });
+            return Ok(Reply::Text(reason));
+        } else {
+            message
+        };
         let model = channel.selected(ctx)?;
-        let mut history = History::open(ctx, &mut channel, private)?;
         let instructions = channel.prompt.as_deref().unwrap_or(ctx.setting("prompt")?);
-        if reset {
-            history.remove(history.turns.len());
-            history.note.clear();
-            history.summary.clear();
-        }
         let profile = Profile::read(ctx, &history.provider)?;
         let (input_profile, learner) = profile.prepare(!private, author_text, choice == "auto");
         let mut instructions = instructions.to_owned();
@@ -117,20 +120,22 @@ mod commands {
         if learner.is_some() {
             tools.push(Learner::tool());
         }
-        let input = history.input(ctx.setting("guild_note")?, &input_profile, &question);
-        let completion = generate(
-            ctx,
-            Request {
-                model: &model,
-                instructions,
-                input,
-                tools,
-                require_tool,
-                continuation: None,
-            },
-            uploads,
-            learner,
-        )?;
+        let input = history.input(
+            ctx.setting("guild_note")?,
+            &input_profile,
+            &question,
+            &discord.available_images,
+        );
+        let mut request = Request {
+            model: &model,
+            instructions,
+            input,
+            tools,
+            require_tool,
+            continuation: None,
+        };
+        files.prepare(&mut request, uploads);
+        let completion = generate(ctx, request, files, learner)?;
         let (text, reply, generated) = match completion {
             Completion::Answer {
                 history,
@@ -415,7 +420,7 @@ mod commands {
         #[arg("自分の履歴、要約、固定メモを消去します。回答の好みは残ります")] reset: Option<bool>,
         #[arg("自動、使用しない、必ず使用、またはこの質問で使うツールを指定", autocomplete = tool_choices)]
         tool: Option<String>,
-        #[arg("画像またはツールに渡す添付ファイル（4 MiB まで）")] image: Option<
+        #[arg("画像（16 MiB まで）またはツールに渡す添付ファイル（4 MiB まで）")] image: Option<
             nelfie_sdk::AttachmentId,
         >,
         #[arg("会話で参照する Discord ユーザー")] user: Option<nelfie_sdk::UserId>,

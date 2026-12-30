@@ -5,8 +5,8 @@ use crate::{
     fit,
     profile::{Learner, REMEMBER},
 };
-use files::FileInputs;
-use nelfie_sdk::{Api, Context, SavedReply, Upload};
+pub(crate) use files::FileInputs;
+use nelfie_sdk::{Api, Context, SavedReply};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tools::{Round, Session, ToolResult};
@@ -62,10 +62,9 @@ const MAX_TOOL_CALLS: usize = 8;
 pub fn generate(
     ctx: &Context,
     mut request: Request,
-    uploads: Vec<Upload>,
+    inputs: FileInputs,
     learner: Option<Learner<'_>>,
 ) -> Result<Completion, String> {
-    let inputs = FileInputs::prepare(&mut request, uploads);
     let mut session = Session::new(inputs, learner);
     let mut remaining = MAX_TOOL_CALLS;
     for round in 0..=MAX_TOOL_ROUNDS {

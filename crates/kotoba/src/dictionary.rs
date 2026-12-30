@@ -55,7 +55,9 @@ fn prefixes(first: char, mut query: &[u8], mut visit: impl FnMut(usize, &'static
 pub(super) struct Step {
     pub end: usize,
     pub kana: Option<&'static [u8]>,
-    cost: usize,
+    // Break ties by leaving fewer unmatched kana. E.g. 声 + 聞く wins over
+    // 声聞 + く, so that a verb ending cannot become the next line.
+    cost: (usize, usize),
 }
 
 // Minimise the total cost of the whole run, rather than taking a long but
@@ -67,13 +69,15 @@ pub(super) fn segment(chars: &[char]) -> Vec<Step> {
         .collect();
     let mut path = vec![Step::default(); chars.len() + 1];
     for (i, &c) in chars.iter().enumerate().rev() {
+        let (cost, unmatched) = path[i + 1].cost;
         let mut best = Step {
             end: i + 1,
             kana: None,
-            cost: path[i + 1].cost + if kanji(c) { 100 } else { 3 },
+            cost: (cost + if kanji(c) { 100 } else { 3 }, unmatched + 1),
         };
         prefixes(c, &key[2 * (i + 1)..], |len, kana, weight| {
-            let cost = path[i + len].cost + weight;
+            let (remaining, unmatched) = path[i + len].cost;
+            let cost = (remaining + weight, unmatched);
             if cost < best.cost {
                 best = Step {
                     end: i + len,

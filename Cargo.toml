@@ -18,7 +18,7 @@ chacha20poly1305 = "0.10"
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 hex = "0.4"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 jsonschema = { version = "0.62", default-features = false }
 nelfie-document = { path = "crates/document" }
 nelfie-file-refs = { path = "crates/file-refs" }
