@@ -80,7 +80,7 @@ Chat からは Chat 0.6.0 以降で `expressions/image@1.prepare` を許可す�
 
 ## 推論プラグインの交換
 
-`openai-provider/text@3.generate` への入力は `model`、`instructions`、`input`（会話列）、`tools`（ツール一覧）、`require_tool`（初回のツール使用を求める真偽値）と、継続時のみ `continuation`。応答は次のいずれか。
+`openai-provider/text@4.generate` への入力は `model`、`instructions`、`input`（会話列）、`tools`（ツール一覧）、`require_tool`（初回のツール使用を求める真偽値）、任意の `web_search`（省略時は無効）、継続時のみ `continuation`。応答は次のいずれか。
 
 ```json
 {"kind":"text","text":"回答"}
@@ -90,9 +90,11 @@ Chat からは Chat 0.6.0 以降で `expressions/image@1.prepare` を許可す�
 {"kind":"tools","calls":[{"id":"a","name":"dice/random@1.roll","arguments":{"sides":6}}],"continuation":[]}
 ```
 
-`input` のユーザーメッセージには任意で `images` に会話内の画像参照の配列を指定できる。ツール応答の `results` の各要素は任意で `image` に画像参照を 1 つ指定できる。Core は推論先への送信時にだけ参照を画像データに置換する。
+`input` のユーザーメッセージには任意で `images` に会話内の画像参照の配列を指定できる。ツール応答の `results` の各要素は任意で `image` に画像参照を 1 つ指定できる。`@4` はこの実行で Core から渡された画像 URL も受け取る。Provider は文字列をそのまま `input_image.image_url` に入れる。Core は URL の一致を検証し、生成画像などローカルにある参照だけを画像データに置換する。既存の `@3` の契約も提供する。
 
-Chat は継続データの内容を解釈せず、次の入力に `"continuation":{"items":前回の継続データ,"results":[{"id":"a","output":"4"}]}` を加える。[OpenAI 実装](../plugins/openai-provider/src/lib.rs) は [function calling](https://developers.openai.com/api/docs/guides/function-calling) の名前とツール ID を対応付け、未提示の名前、重複 ID、結果の取り違えを拒否する。推論項目はこの質問の処理中だけ保持する。
+`web_search` が有効なときは Provider が Responses API の組み込みツールを追加する。検索は通常のプラグイン呼び出しと併用できる。`web_search_call` は継続データに残し、Chat からの実行結果は要求しない。検索結果の出典には `url_citation` を使う。
+
+Chat は次の入力に `"continuation":{"items":前回の継続データ,"results":[{"id":"a","output":"4"}]}` を加える。[OpenAI 実装](../plugins/openai-provider/src/lib.rs) は [function calling](https://developers.openai.com/api/docs/guides/function-calling) の名前とツール ID を対応付け、未提示の名前、重複 ID、結果の取り違えを拒否する。推論項目はこの質問の処理中だけ保持する。
 
 ## 入力中の表示
 

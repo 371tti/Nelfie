@@ -7,7 +7,7 @@ mod responses;
 mod turn;
 pub(crate) mod updates;
 pub use calls::Access;
-pub(crate) use turn::Turn;
+pub(crate) use turn::{Turn, extract_image_links};
 mod interaction;
 #[cfg(test)]
 mod testing;
@@ -983,10 +983,19 @@ impl App {
         guild: u64,
         origin: Origin<'_>,
         command: &str,
-        args: Values,
-        turn: Option<Turn>,
+        mut args: Values,
+        mut turn: Option<Turn>,
     ) -> Result<Reply> {
         let (mut call, actor, ms, max_file) = self.command(guild, origin, command)?;
+        if call
+            .command
+            .uses
+            .iter()
+            .any(|s| s == policy::ATTACHMENT_URLS)
+            && let Some(message) = args.get_mut("message")
+        {
+            *message = extract_image_links(message, &mut turn.get_or_insert_default().links);
+        }
         call.turn = turn.map(Arc::new);
         self.invoke(guild, call, actor, args, ms, max_file).await
     }

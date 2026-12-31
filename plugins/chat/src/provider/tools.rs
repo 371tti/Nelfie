@@ -59,6 +59,7 @@ impl<'a> Session<'a> {
         ctx: &Context,
         tools: &[Api],
         calls: Vec<Call>,
+        searched: bool,
     ) -> Result<Round, String> {
         // Authorize the complete batch before invoking any of its tools.
         let mut rendering = false;
@@ -82,7 +83,7 @@ impl<'a> Session<'a> {
             .iter()
             .map(|call| self.inputs.resolve(&call.name, &call.arguments))
             .collect::<Vec<_>>();
-        let standalone = calls.len() == 1;
+        let standalone = calls.len() == 1 && !searched;
         let mut results = Vec::with_capacity(calls.len());
         for (call, resolved) in calls.into_iter().zip(args) {
             if call.name != REMEMBER {

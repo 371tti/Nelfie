@@ -1,5 +1,5 @@
 // Only IDs from an incoming Discord event can become renewable sources.
-// Signed URLs and the bot's REST client never cross the guest boundary.
+// The REST client and renewal metadata stay in Core. Signed links are ephemeral.
 use super::{Images, MAX_IMAGE, MAX_INPUT_IMAGES, Scope, Turn, vision};
 use crate::services::{UserError, body};
 use anyhow::{Context, Result, ensure};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use twilight_model::{channel::Attachment, id::Id};
 
@@ -65,6 +65,7 @@ pub(in crate::app) fn cdn_url(channel: u64, file: &Attachment) -> Result<Url> {
         url.origin().ascii_serialization() == "https://cdn.discordapp.com"
             && url.username().is_empty()
             && url.password().is_none()
+            && url.fragment().is_none()
             && ["attachments", "ephemeral-attachments"]
                 .iter()
                 .any(|path| url
@@ -76,14 +77,43 @@ pub(in crate::app) fn cdn_url(channel: u64, file: &Attachment) -> Result<Url> {
     Ok(url)
 }
 
-fn expired(url: &Url) -> bool {
-    let now = SystemTime::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .as_secs();
-    url.query_pairs().any(|(key, value)| {
-        key == "ex" && u64::from_str_radix(&value, 16).is_ok_and(|expires| expires <= now)
-    })
+// Discord signs the attachment path and query. Inspect the expiry without
+// changing the URL, and leave enough time for a full conversation turn.
+fn lifetime(url: &Url) -> Option<Duration> {
+    let mut expires = None;
+    let mut issued = None;
+    let mut signed = false;
+    for (key, value) in url.query_pairs() {
+        match &*key {
+            "ex" if expires.is_none() => expires = Some(u64::from_str_radix(&value, 16).ok()?),
+            "is" if issued.is_none() => issued = Some(u64::from_str_radix(&value, 16).ok()?),
+            "hm" if !signed
+                && !value.is_empty()
+                && value.bytes().all(|c| c.is_ascii_hexdigit()) =>
+            {
+                signed = true
+            }
+            "ex" | "is" | "hm" => return None,
+            _ => (),
+        }
+    }
+    let expires = expires?;
+    if !signed || issued? >= expires {
+        return None;
+    }
+    let now = SystemTime::UNIX_EPOCH.elapsed().ok()?.as_secs();
+    let remaining = expires.checked_sub(now + 180)?;
+    (remaining > 0).then_some(Duration::from_secs(remaining).min(super::TTL))
+}
+
+#[derive(Clone)]
+pub(super) struct Remote {
+    scope: Scope,
+    id: String,
+    pub(super) url: String,
+    // Only validated Discord attachments can ever become a host GET.
+    discord_media: Option<&'static str>,
+    until: Instant,
 }
 
 fn unavailable() -> UserError {
@@ -140,19 +170,6 @@ pub(in crate::app) async fn fetch(client: &reqwest::Client, url: Url) -> Result<
     fetch_cdn(client, url, MAX_IMAGE).await
 }
 
-pub(in crate::app) async fn fetch_image(client: &reqwest::Client, url: Url) -> Result<Vec<u8>> {
-    fetch_cdn(client, url, vision::MAX_DOWNLOAD).await
-}
-
-fn rejected(error: &anyhow::Error) -> bool {
-    matches!(
-        error
-            .downcast_ref::<reqwest::Error>()
-            .and_then(reqwest::Error::status),
-        Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)
-    )
-}
-
 async fn fetch_cdn(client: &reqwest::Client, url: Url, limit: usize) -> Result<Vec<u8>> {
     // Retry one transient GET, never a generation or a rate-limited request.
     for attempt in 0..=1 {
@@ -197,82 +214,96 @@ async fn fetch_cdn(client: &reqwest::Client, url: Url, limit: usize) -> Result<V
     unreachable!()
 }
 
-async fn download<F: Future<Output = Result<Vec<u8>>> + Send>(
-    fetch: &(impl Fn(Url) -> F + Sync),
-    url: Url,
-    file: &Attachment,
-) -> Result<(&'static str, Vec<u8>)> {
-    let media = image_media(file).ok_or_else(unavailable)?;
-    ensure!(file.size <= vision::MAX_DOWNLOAD as u64, unavailable());
-    vision::prepare(media, fetch(url).await?).await
-}
-
-impl Messages {
-    async fn current<F: Future<Output = Result<Vec<u8>>> + Send>(
-        &mut self,
-        fetch: &(impl Fn(Url) -> F + Sync),
-        scope: &Scope,
-        file: &Attachment,
-        url: Url,
-        origin: Option<(&twilight_http::Client, u64)>,
-    ) -> Result<(&'static str, Vec<u8>)> {
-        let Some((http, message)) = origin else {
-            return download(fetch, url, file).await;
-        };
-        if !expired(&url) {
-            match download(fetch, url.clone(), file).await {
-                Err(error) if rejected(&error) => (),
-                result => return result,
-            }
-        }
-        let fresh = self
-            .attachment(http, scope, message, file.id.get())
-            .await
-            .context(UserError(
-                "画像を再取得できません。元の投稿と履歴の閲覧権限を確認してください。".into(),
-            ))?;
-        let renewed = cdn_url(scope.channel, fresh)?;
-        ensure!(renewed != url && !expired(&renewed), unavailable());
-        download(fetch, renewed, fresh).await
-    }
-}
-
 impl Images {
-    pub(in crate::app) async fn context<F: Future<Output = Result<Vec<u8>>> + Send>(
+    pub(super) fn link(&self, scope: &Scope, id: &str) -> Option<Remote> {
+        self.links
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|v| v.id == id && v.scope == *scope && Instant::now() < v.until)
+            .cloned()
+    }
+
+    fn remember(
         &self,
-        fetch: impl Fn(Url) -> F + Sync,
+        scope: &Scope,
+        id: &str,
+        url: String,
+        discord_media: Option<&'static str>,
+        lifetime: Duration,
+    ) {
+        let mut links = self.links.lock().unwrap();
+        let now = Instant::now();
+        links.retain(|v| now < v.until && (v.scope != *scope || v.id != id));
+        if links.len() >= 512 {
+            links.pop_front();
+        }
+        links.push_back(Remote {
+            scope: scope.clone(),
+            id: id.to_owned(),
+            url,
+            discord_media,
+            until: now + lifetime,
+        });
+    }
+
+    fn remember_attachment(&self, scope: &Scope, id: &str, file: &Attachment) -> Result<()> {
+        ensure!(file.size <= vision::MAX_DOWNLOAD as u64, unavailable());
+        let media = image_media(file).ok_or_else(unavailable)?;
+        let url = cdn_url(scope.channel, file)?;
+        let ttl = lifetime(&url).context(UserError(
+            "画像 URL が無効か期限切れです。画像を再送してください。".into(),
+        ))?;
+        self.remember(scope, id, file.url.clone(), Some(media), ttl);
+        Ok(())
+    }
+
+    // Binary-only consumers (e.g. expressions, Typst) opt in by explicitly
+    // binding an image handle. Neither inference nor history restoration calls this.
+    pub(in crate::app) async fn materialize(
+        &self,
+        client: &reqwest::Client,
+        scope: &Scope,
+        id: &str,
+    ) -> Result<()> {
+        if self.lookup(scope, id).is_some() {
+            return Ok(());
+        }
+        let link = self.link(scope, id).context(UserError(
+            "画像の期限が切れました。画像を再送してください。".into(),
+        ))?;
+        let media = link.discord_media.context(UserError(
+            "外部画像の加工には、Discord に画像を添付してください。".into(),
+        ))?;
+        let bytes = fetch_cdn(client, Url::parse(&link.url)?, vision::MAX_DOWNLOAD).await?;
+        let (media, bytes) = vision::prepare(media, bytes).await?;
+        self.cache(scope, id.to_owned(), super::Origin::Discord, media, bytes);
+        Ok(())
+    }
+
+    pub(in crate::app) async fn context(
+        &self,
         scope: &Scope,
         turn: &Turn,
         options: &ImageOptions,
         mut previous: Vec<ImageSource>,
     ) -> Result<Value> {
-        #[cfg(test)]
-        let fetch = |url: Url| match turn.test_cdn {
-            Some(addr) => fetch(
-                format!(
-                    "http://{addr}{}?{}",
-                    url.path(),
-                    url.query().unwrap_or_default()
-                )
-                .parse()
-                .unwrap(),
-            ),
-            None => fetch(url),
-        };
         let mut images = Vec::new();
         let mut sources = Vec::new();
         let mut omitted = Vec::new();
         let mut messages = Messages::default();
-        let (files, message) = if options.reply_images
+        let (files, message, links) = if options.reply_images
             && !turn.passive
+            && turn.links.is_empty()
             && !turn.attachments.iter().any(|a| image_media(a).is_some())
         {
-            (&turn.reply_images, turn.reply_id)
+            (&turn.reply_images, turn.reply_id, &turn.reply_links)
         } else {
-            (&turn.attachments, turn.message_id)
+            (&turn.attachments, turn.message_id, &turn.links)
         };
         for file in files {
-            // Other formats (e.g. SVG) belong to discord.files, not the vision input.
+            // Only formats supported by the inference provider become image inputs.
             if image_media(file).is_none() {
                 continue;
             }
@@ -309,15 +340,27 @@ impl Images {
             if turn.passive && origin.is_none() {
                 continue;
             }
-            if !turn.passive && self.lookup(scope, &reference).is_none() {
-                let renewable = turn.http.as_deref().zip(origin);
-                match messages.current(&fetch, scope, file, url, renewable).await {
-                    Ok((media, bytes)) => self.cache(scope, reference.clone(), media, bytes),
-                    Err(error) if options.report_omissions => {
-                        omitted.push(error.downcast::<UserError>()?.0);
-                        continue;
+            if let Some(ttl) = lifetime(&url) {
+                self.remember(scope, &reference, file.url.clone(), image_media(file), ttl);
+            } else if !turn.passive && self.link(scope, &reference).is_none() {
+                let fresh = if let Some((http, message)) = turn.http.as_deref().zip(origin) {
+                    messages
+                        .attachment(http, scope, message, file.id.get())
+                        .await
+                } else {
+                    None
+                };
+                let result = fresh
+                    .context(UserError(
+                        "画像 URL を更新できません。投稿と閲覧権限を確認し、必要なら画像を再送してください。".into(),
+                    ))
+                    .and_then(|file| self.remember_attachment(scope, &reference, file));
+                if let Err(error) = result {
+                    if !options.report_omissions {
+                        return Err(error);
                     }
-                    Err(error) => return Err(error),
+                    omitted.push(error.downcast::<UserError>()?.0);
+                    continue;
                 }
             }
             if let Some(index) = existing {
@@ -331,6 +374,15 @@ impl Images {
                 });
             }
             images.push(reference);
+        }
+        for url in links {
+            if images.len() >= 4 {
+                omitted.push("画像は一度に4枚までです。".to_owned());
+                continue;
+            }
+            let id = format!("nelfie:{}", super::revision());
+            self.remember(scope, &id, url.clone(), None, super::TTL);
+            images.push(id);
         }
         // Never answer a question about missing images from unrelated history.
         if images.is_empty()
@@ -354,7 +406,7 @@ impl Images {
                     })
                     .take(MAX_INPUT_IMAGES - images.len())
                 {
-                    if self.lookup(scope, &source.reference).is_some() {
+                    if self.link(scope, &source.reference).is_some() {
                         continue;
                     }
                     let Some(file) = messages
@@ -371,21 +423,14 @@ impl Images {
                         }
                         continue;
                     };
-                    let Ok(url) = cdn_url(scope.channel, file) else {
+                    if self
+                        .remember_attachment(scope, &source.reference, file)
+                        .is_err()
+                    {
                         eprintln!(
-                            "Guild {} の過去の画像を省略しました（添付 URL の検証に失敗）",
+                            "Guild {} の過去の画像を省略しました（添付 URL が無効）",
                             scope.guild
                         );
-                        continue;
-                    };
-                    match download(&fetch, url, file).await {
-                        Ok((media, bytes)) => {
-                            self.cache(scope, source.reference.clone(), media, bytes)
-                        }
-                        Err(_) => eprintln!(
-                            "Guild {} の過去の画像を省略しました（CDN 取得または画像検証に失敗）",
-                            scope.guild
-                        ),
                     }
                 }
             };
@@ -447,22 +492,19 @@ mod tests {
             "author":{"id":"100","username":"a","discriminator":"0"},
             "content":"not part of the restored turn","timestamp":"2026-01-01T00:00:00.000000+00:00","tts":false,
             "mention_everyone":false,"mentions":[],"mention_roles":[],
-            "attachments":[file(4,"ex=ffffffff&hm=new"),file(5,"ex=ffffffff&hm=new")],
+            "attachments":[file(4,"ex=ffffffff&is=1234&hm=ace"),file(5,"ex=ffffffff&is=1234&hm=ace")],
             "embeds":[],"pinned":false
         });
         let count = Arc::new(AtomicUsize::new(0));
         let requests = count.clone();
-        let api = Router::new()
-            .route("/denied", get(|| async { StatusCode::FORBIDDEN }))
-            .route(
-                "/api/v10/channels/2/messages/3",
-                get(move || async move {
-                    requests.fetch_add(1, Ordering::Relaxed);
-                    Json(fresh)
-                }),
-            );
+        let api = Router::new().route(
+            "/api/v10/channels/2/messages/3",
+            get(move || async move {
+                requests.fetch_add(1, Ordering::Relaxed);
+                Json(fresh)
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let denied = format!("http://{}/denied", listener.local_addr()?);
         let http = Arc::new(
             twilight_http::Client::builder()
                 .proxy(listener.local_addr()?.to_string(), true)
@@ -470,29 +512,18 @@ mod tests {
                 .build(),
         );
         let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
-        let denied = denied.as_str();
-        let fetch = |url: Url| async move {
-            if url.query() == Some("ex=ffffffff&hm=rejected") {
-                return fetch_image(&reqwest::Client::new(), denied.parse()?).await;
-            }
-            assert_eq!(url.query(), Some("ex=ffffffff&hm=new"));
-            let mut png = std::io::Cursor::new(Vec::new());
-            image::RgbaImage::new(2, 2).write_to(&mut png, image::ImageFormat::Png)?;
-            Ok(png.into_inner())
-        };
         let incoming = Turn {
             http: Some(http.clone()),
             message_id: Some(99),
             reply_id: Some(3),
             reply_images: serde_json::from_value(json!([
-                file(4, "ex=1&hm=old"),
-                file(5, "ex=ffffffff&hm=rejected")
+                file(4, "ex=2&is=1&hm=abc"),
+                file(5, "ex=ffffffff&is=1")
             ]))?,
             ..Turn::default()
         };
         let context = Images::default()
             .context(
-                fetch,
                 &scope,
                 &incoming,
                 &ImageOptions {
@@ -521,7 +552,7 @@ mod tests {
             ..Turn::default()
         };
         let input = images
-            .context(fetch, &renewed, &turn, &ImageOptions::default(), previous)
+            .context(&renewed, &turn, &ImageOptions::default(), previous)
             .await?;
         assert_eq!(
             input,
@@ -533,8 +564,13 @@ mod tests {
             {"type":"input_image","image_url":context["images"][1]},
             {"type":"input_image","image_url":"nelfie:gone"}
         ]},{"role":"user","content":"続けて"}]});
-        images.resolve(Some(&renewed), &mut request)?;
-        assert!(request.to_string().contains("data:image/png;base64,"));
+        let id = context["images"][1].as_str().unwrap();
+        let (_, urls) = images.available(&renewed, std::iter::once(id));
+        assert!(urls[id].ends_with("?ex=ffffffff&is=1234&hm=ace"));
+        assert!(images.available(&scope, std::iter::once(id)).1.is_empty());
+        images.resolve(Some(&renewed), &urls, &mut request)?;
+        assert_eq!(request["input"][0]["content"][0]["image_url"], urls[id]);
+        assert!(images.bytes.lock().unwrap().is_empty());
         assert_eq!(request["input"][0]["content"][1]["type"], "input_text");
         assert_eq!(request["input"][1]["content"], "続けて");
         assert!(

@@ -141,6 +141,8 @@ mod commands {
 ### 会話の画像と進捗
 
 - `uses = "discord.context"` を宣言すると `ctx.json("discord.context", &serde_json::json!({}))` で一度だけ発言者・返信元などの情報（`metadata` 文字列）と添付画像の参照（`images` 配列）を取得できます。Discord では `metadata` に発言時刻 `minute`（Unix 時刻の分単位）と、投稿の `message_id` またはコマンドの `interaction_id` が含まれます。引数に `{"reply_images":true}` を指定すると、今回の投稿に画像がないときは同じチャンネルの返信元の添付画像を参照できます。[画像の受け渡し](plugin-api.md#画像を引数で受け取る)にも使えます。添付だけの投稿では `ctx.message` の本文が空になることがあります。
+- 同じコマンドで `uses = "discord.attachments.urls"`（L3）を宣言すると、`discord.context` の戻り値に `image_urls` が加わります。キーは画像参照、値は一時的な署名付き URL または外部画像の HTTPS URL です。URL を知る人は有効期限内にアクセスできます。ログや履歴には参照だけを残し、URL は当該実行でのみ使用してください。通常投稿の記録時やツールの生成画像には URL を発行しません。
+- `history_images` に直近の画像参照を新しい順に最大 12 件渡すと、`available_images` に今回の画像を優先して利用可能な参照が入ります。`restore_images` も指定すると共有履歴から添付の URL を更新できます。`report_omissions` が真なら一部の画像を省略して続行し、理由を `omitted` に返します。
 - API が返した `ApiOutput::Attachment(file)` は `ctx.image_ref(&file)?` で同じ会話内の画像参照にできます。プレビューできない場合は `None` です。Discord へ送る先頭の添付には `ctx.caption(&file, "完成した図です")?` で本文を付けられます。
 - `uses = "discord.progress"` を宣言すると `ctx.progress("図を作成しています…")?` で処理中の返信を更新できます。最大 4 回、各 200 文字です。公開範囲は変わりません。進捗の送信が追いつかない場合は最終結果を優先します。
 
@@ -314,7 +316,7 @@ ctx.call("typst/document@2.render", &serde_json::json!({
 
 受け手は JSON Schema の文字列に `"format":"nelfie-file"` を付けます。画像専用の入力は `nelfie-image` です。`properties` と `items` の入れ子にも対応します。参照は指定した引数を受け取った呼び出し先だけに渡ります。`ctx.read_file(&id)?` がバイト列を返します。戻り値は `output = "file"` とし、`ctx.export_file(&id)` で返します。呼び出し側は `ApiOutput::Attachment` を `ctx.file_ref(&file)?` で再利用できます。
 
-ファイルは1件4 MiB、実行ごとに16件・合計16 MiB、読み取り16回まで。一般ファイルの参照は実行終了時に失効します。画像の会話履歴は従来の期限に従います。Typst へ送る際は Core が参照を解決し、[CBOR の文書](../services/render/typst/README.md)に変換します。アバター URL や Discord の署名付き URL はプラグインに渡しません。
+ファイルは1件4 MiB、実行ごとに16件・合計16 MiB、読み取り16回まで。一般ファイルの参照は実行終了時に失効します。画像の会話履歴は従来の期限に従います。Typst へ送る際は Core が参照を解決し、[CBOR の文書](../services/render/typst/README.md)に変換します。署名付き URL の取得には別途 `discord.attachments.urls` が必要です。
 
 ## 添付画像の再描画
 

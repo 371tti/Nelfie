@@ -1,4 +1,4 @@
-// A fixed outbound grant. No URL, credential, request headers or raw HTTP
+// A fixed outbound API endpoint. No credential, request headers or raw HTTP
 // errors cross the Wasm boundary. Only the provider owns the credential.
 use super::App;
 use crate::services::{Data, MAX_JSON, UserError};
@@ -56,6 +56,7 @@ impl App {
         guild: u64,
         key: String,
         scope: Option<&super::turn::Scope>,
+        image_urls: &std::collections::BTreeMap<String, String>,
         mut input: serde_json::Value,
     ) -> Result<Data> {
         let http = &self.0.responses;
@@ -68,7 +69,7 @@ impl App {
                 }
             }
         }
-        self.0.images.resolve(scope, &mut input)?;
+        self.0.images.resolve(scope, image_urls, &mut input)?;
         let response = http
             .client
             .post(http.endpoint.clone())

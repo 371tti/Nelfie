@@ -115,6 +115,11 @@ impl Manifest {
                     || cmd.uses.iter().any(|s| s == crate::policy::MENTIONS),
                 "typing にはメンション購読が必要です"
             );
+            ensure!(
+                !cmd.uses.iter().any(|s| s == crate::policy::ATTACHMENT_URLS)
+                    || cmd.uses.iter().any(|s| s == crate::policy::CONTEXT),
+                "添付画像の署名付き URL を取得するには同じコマンドに discord.context が必要です"
+            );
             if cmd.uses.iter().any(|id| id == crate::policy::HISTORY) {
                 ensure!(
                     !cmd.private_reply()
@@ -1065,6 +1070,29 @@ mod tests {
         }
         let many: Vec<_> = (0..26).map(|i| format!("chat model item{i}")).collect();
         assert!(validate(many.iter().map(String::as_str).collect()).is_err());
+    }
+
+    #[test]
+    fn signed_attachment_urls_require_context_on_the_same_command() {
+        use crate::policy;
+
+        let mut m: Manifest = serde_json::from_value(serde_json::json!({
+            "id":"reader","version":"1.0.0","description":"reader",
+            "commands":[
+                {"name":"ask","description":"ask","arguments":[],"uses":[policy::ATTACHMENT_URLS]},
+                {"name":"info","description":"info","arguments":[],"uses":[policy::CONTEXT]}
+            ],
+            "provides":[{"name":"reader/text@1.generate","description":"generate",
+                "parameters":{"type":"object"},"result":{"type":"object"},
+                "uses":[policy::RESPONSES],"discoverable":false,"output":"json"}]
+        }))
+        .unwrap();
+        assert!(m.validate().is_err());
+        m.commands[0].uses.push(policy::CONTEXT.into());
+        m.validate().unwrap();
+        assert_eq!(policy::permissions(&m).scopes[policy::ATTACHMENT_URLS], 3);
+        m.provides[0].uses.push(policy::ATTACHMENT_URLS.into());
+        assert!(m.validate().is_err());
     }
 
     #[test]

@@ -1,14 +1,16 @@
-// Discord supplies all targets. A guest can retain an opaque image reference,
-// never a signed CDN URL or the raw bytes of another conversation.
+// History keeps handles. Short-lived URLs are issued only to a granted command
+// and passed through its current call tree, never persisted by the host.
 use super::{Actor, App, Invocation, policy, revision};
 use crate::services::UserError;
 mod discord;
+mod links;
 mod vision;
 use anyhow::{Result, ensure};
 use axum::body::Bytes;
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub(super) use discord::{ImageOptions, cdn_url, fetch, fetch_image};
+pub(super) use discord::{ImageOptions, cdn_url, fetch};
 pub(crate) use discord::{ImageSource, image_media};
+pub(crate) use links::extract as extract_image_links;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -25,8 +27,8 @@ pub(crate) struct Turn {
     pub passive: bool,
     pub metadata: String,
     pub attachments: Vec<Attachment>,
-    #[cfg(test)]
-    pub test_cdn: Option<std::net::SocketAddr>,
+    pub links: Vec<String>,
+    pub reply_links: Vec<String>,
     pub reply_images: Vec<Attachment>,
     pub message_id: Option<u64>,
     pub reply_id: Option<u64>,
@@ -137,7 +139,14 @@ const MAX_IMAGE: usize = 4 << 20;
 const CACHE_BYTES: usize = 64 << 20;
 const TTL: Duration = Duration::from_secs(30 * 60);
 
+#[derive(Clone, Copy)]
+enum Origin {
+    Generated,
+    Discord,
+}
+
 struct Image {
+    origin: Origin,
     id: String,
     scope: Scope,
     created: Instant,
@@ -146,7 +155,10 @@ struct Image {
 }
 
 #[derive(Default)]
-pub(super) struct Images(Mutex<VecDeque<Image>>);
+pub(super) struct Images {
+    bytes: Mutex<VecDeque<Image>>,
+    links: Mutex<VecDeque<discord::Remote>>,
+}
 
 fn valid_image(media: &str, bytes: &[u8]) -> bool {
     match media {
@@ -164,18 +176,18 @@ impl Images {
 
     // Take a shared handle under the cache lock. Copying bytes and Base64
     // encoding must not block concurrent conversations in other guilds.
-    fn lookup(&self, scope: &Scope, id: &str) -> Option<(String, Bytes)> {
-        self.0
+    fn lookup(&self, scope: &Scope, id: &str) -> Option<(Origin, String, Bytes)> {
+        self.bytes
             .lock()
             .unwrap()
             .iter()
             .find(|i| i.id == id && i.scope == *scope && i.created.elapsed() < TTL)
-            .map(|i| (i.media.clone(), i.bytes.clone()))
+            .map(|i| (i.origin, i.media.clone(), i.bytes.clone()))
     }
 
     pub(super) fn file(&self, scope: &Scope, id: &str) -> Result<(String, Vec<u8>)> {
         self.lookup(scope, id)
-            .map(|(media, bytes)| (media, bytes.to_vec()))
+            .map(|(_, media, bytes)| (media, bytes.to_vec()))
             .ok_or_else(|| {
                 UserError(
                     "この会話から画像を参照できません。期限切れの場合は画像を再送してください。"
@@ -190,12 +202,12 @@ impl Images {
             return None;
         }
         let id = format!("nelfie:{}", revision());
-        self.cache(scope, id.clone(), media, bytes.to_vec());
+        self.cache(scope, id.clone(), Origin::Generated, media, bytes.to_vec());
         Some(id)
     }
 
-    fn cache(&self, scope: &Scope, id: String, media: &str, bytes: Vec<u8>) {
-        let mut images = self.0.lock().unwrap();
+    fn cache(&self, scope: &Scope, id: String, origin: Origin, media: &str, bytes: Vec<u8>) {
+        let mut images = self.bytes.lock().unwrap();
         images.retain(|i| i.id != id || i.scope != *scope);
         let mut size = bytes.len() + images.iter().map(|i| i.bytes.len()).sum::<usize>();
         while size > CACHE_BYTES
@@ -205,6 +217,7 @@ impl Images {
             size -= images.pop_front().unwrap().bytes.len();
         }
         images.push_back(Image {
+            origin,
             id,
             scope: scope.clone(),
             created: Instant::now(),
@@ -219,27 +232,39 @@ impl Images {
         &self,
         scope: &Scope,
         ids: impl Iterator<Item = &'a str>,
-    ) -> Vec<&'a str> {
+    ) -> (Vec<&'a str>, BTreeMap<String, String>) {
         let mut budget = MAX_INPUT_BYTES;
         let mut available = Vec::new();
+        let mut urls = BTreeMap::new();
         for id in ids {
-            if !available.contains(&id)
-                && let Some((_, bytes)) = self.lookup(scope, id)
+            if available.contains(&id) {
+                continue;
+            }
+            if let Some(link) = self.link(scope, id) {
+                urls.insert(id.to_owned(), link.url);
+            } else if let Some((Origin::Generated, _, bytes)) = self.lookup(scope, id)
                 && bytes.len() <= budget
             {
                 budget -= bytes.len();
-                available.push(id);
-                if available.len() == MAX_INPUT_IMAGES {
-                    break;
-                }
+            } else {
+                continue;
+            }
+            available.push(id);
+            if available.len() == MAX_INPUT_IMAGES {
+                break;
             }
         }
-        available
+        (available, urls)
     }
 
     // Resolve only typed image parts, newest first. Old images may have expired
     // or been evicted. Their captions and editable source remain usable.
-    pub(super) fn resolve(&self, scope: Option<&Scope>, request: &mut Value) -> Result<()> {
+    pub(super) fn resolve(
+        &self,
+        scope: Option<&Scope>,
+        urls: &BTreeMap<String, String>,
+        request: &mut Value,
+    ) -> Result<()> {
         let mut budget = MAX_INPUT_BYTES;
         let mut remaining = MAX_INPUT_IMAGES;
         let Some(input) = request.get_mut("input").and_then(Value::as_array_mut) else {
@@ -261,10 +286,27 @@ impl Images {
             {
                 let id = part["image_url"]
                     .as_str()
-                    .filter(|id| id.starts_with("nelfie:"))
                     .ok_or_else(|| UserError("画像参照が不正です。".into()))?;
-                *part = if remaining > 0
-                    && let Some((media, bytes)) = scope.and_then(|s| self.lookup(s, id))
+                // An HTTPS string is not a capability on its own. Only the
+                // exact URL issued for this invocation can pass the boundary.
+                let url = if id.starts_with("nelfie:") {
+                    urls.get(id)
+                } else {
+                    let issued = urls.values().find(|s| s.as_str() == id);
+                    ensure!(
+                        issued.is_some(),
+                        UserError("この会話で発行されていない画像 URL です。".into())
+                    );
+                    issued
+                };
+                *part = if let Some(url) = url
+                    && remaining > 0
+                {
+                    remaining -= 1;
+                    json!({"type":"input_image","image_url":url,"detail":"auto"})
+                } else if remaining > 0
+                    && let Some((Origin::Generated, media, bytes)) =
+                        scope.and_then(|s| self.lookup(s, id))
                     && bytes.len() <= budget
                 {
                     budget -= bytes.len();
@@ -288,6 +330,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tool_cache_cannot_replace_an_expired_discord_link_in_inference() {
+        let images = Images::default();
+        let scope = Scope {
+            guild: 1,
+            revision: "a".into(),
+            channel: 2,
+            private: None,
+        };
+        let id = "nelfie:attachment";
+        images.cache(
+            &scope,
+            id.into(),
+            Origin::Discord,
+            "image/png",
+            b"file".to_vec(),
+        );
+        assert!(images.available(&scope, std::iter::once(id)).0.is_empty());
+        let mut request = json!({"input":[{"content":[{"type":"input_image","image_url":id}]}]});
+        images
+            .resolve(Some(&scope), &BTreeMap::new(), &mut request)
+            .unwrap();
+        assert_eq!(request["input"][0]["content"][0]["type"], "input_text");
+        assert_eq!(images.source(&scope, id).unwrap(), b"file");
+    }
+
+    #[test]
     fn only_the_originating_conversation_can_resolve_an_image() {
         let images = Images::default();
         let scope = Scope {
@@ -304,7 +372,9 @@ mod tests {
             {"type":"input_image","image_url":image}
         ]}]});
         let mut own = request.clone();
-        images.resolve(Some(&scope), &mut own).unwrap();
+        images
+            .resolve(Some(&scope), &BTreeMap::new(), &mut own)
+            .unwrap();
         assert!(
             own["input"][0]["content"][1]["image_url"]
                 .as_str()
@@ -336,16 +406,24 @@ mod tests {
         ] {
             assert!(images.source(&other, &image).is_err());
             let mut copy = request.clone();
-            images.resolve(Some(&other), &mut copy).unwrap();
+            images
+                .resolve(Some(&other), &BTreeMap::new(), &mut copy)
+                .unwrap();
             assert!(!copy.to_string().contains("base64"));
         }
         let mut malicious = request.clone();
         malicious["input"][0]["content"][1]["image_url"] = json!("https://example.com/");
-        assert!(images.resolve(Some(&scope), &mut malicious).is_err());
-        images.0.lock().unwrap()[0].created -= TTL;
+        assert!(
+            images
+                .resolve(Some(&scope), &BTreeMap::new(), &mut malicious)
+                .is_err()
+        );
+        images.bytes.lock().unwrap()[0].created -= TTL;
         assert!(images.source(&scope, &image).is_err());
         let mut expired = request;
-        images.resolve(Some(&scope), &mut expired).unwrap();
+        images
+            .resolve(Some(&scope), &BTreeMap::new(), &mut expired)
+            .unwrap();
         assert!(!expired.to_string().contains("base64"));
     }
 
@@ -358,7 +436,6 @@ mod tests {
             private: None,
         };
         let images = Images::default();
-        let client = reqwest::Client::new();
         for url in [
             "http://127.0.0.1/attachments/2/5/x.png",
             "https://cdn.discordapp.com.evil.example/attachments/2/5/x.png",
@@ -368,13 +445,7 @@ mod tests {
                 "id":"5","filename":"x.png","content_type":"image/png","size":45,"url":url,"proxy_url":""
             }])).unwrap(),..Default::default()};
             let error = images
-                .context(
-                    |url| fetch(&client, url),
-                    &scope,
-                    &turn,
-                    &ImageOptions::default(),
-                    vec![],
-                )
+                .context(&scope, &turn, &ImageOptions::default(), vec![])
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("確認できません"));

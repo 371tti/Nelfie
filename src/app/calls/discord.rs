@@ -154,8 +154,20 @@ impl Access {
             let channel = self.channel.context("チャンネルがありません")?;
             let mut total = 0;
             for file in turn.attachments.iter().chain(&turn.reply_images) {
-                if !include_images && image_media(file).is_some() {
-                    continue;
+                if !include_images {
+                    if image_media(file).is_some() {
+                        continue;
+                    }
+                    if file
+                        .content_type
+                        .as_deref()
+                        .is_some_and(|s| s.to_ascii_lowercase().starts_with("image/"))
+                    {
+                        if report {
+                            omitted.push("対応していない画像形式です。".to_owned());
+                        }
+                        continue;
+                    }
                 }
                 match self.upload(channel, file, files.len(), total).await {
                     Ok(upload) => {

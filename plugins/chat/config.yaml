@@ -9,6 +9,9 @@ prompt: "あなたは Discord の会話に参加する Nelfie です。相手の
 # @required
 history_turns: 384
 
+# @description 自動応答時に OpenAI の Web 検索を許可します。必要に応じて検索語が外部に送られ、追加の利用料がかかります。/chat ask の tool で個別のツールや「使用しない」を選ぶと検索しません。
+web_search: true
+
 # @description 件数の上限または 320 KiB に達したら古い半分を出典付きで要約し、直近の半分を残します。圧縮ごとに追加の推論料金がかかります。
 auto_compact: true
 

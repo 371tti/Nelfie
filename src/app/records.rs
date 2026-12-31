@@ -347,7 +347,7 @@ impl App {
         guild: u64,
         channel: u64,
         author: u64,
-        turn: super::Turn,
+        mut turn: super::Turn,
         typing: impl Future<Output = ()>,
     ) -> Result<Option<Reply>> {
         let mut call = {
@@ -379,6 +379,14 @@ impl App {
         if turn.passive {
             // Recording a public post never needs the author's private preferences.
             call.command.uses.retain(|s| s != policy::SETTINGS);
+        }
+        if call
+            .command
+            .uses
+            .iter()
+            .any(|s| s == policy::ATTACHMENT_URLS)
+        {
+            turn.text = super::extract_image_links(&turn.text, &mut turn.links);
         }
         let input = Input {
             message: Some(turn.text.clone()),

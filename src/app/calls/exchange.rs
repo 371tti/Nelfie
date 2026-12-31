@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Default)]
 pub(super) struct Exchange {
     files: Mutex<BTreeMap<String, Arc<Blob>>>,
-    images: BTreeMap<String, Scope>,
+    pub(super) images: BTreeMap<String, Scope>,
     reads: std::sync::atomic::AtomicU8,
 }
 struct Blob {

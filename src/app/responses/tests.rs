@@ -159,7 +159,7 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
     install(
         &app,
         &artifact("chat")?,
-        [("openai-provider/text@3".into(), "openai-provider".into())].into(),
+        [("openai-provider/text@4".into(), "openai-provider".into())].into(),
     )?;
     change("chat", Change::Enable)?;
     assert!(!serde_json::to_string(&app.view(42)?)?.contains("test-only-secret"));
@@ -194,16 +194,28 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
             42,
             command(2, 10, &revision),
             "chat ask",
-            [("message".into(), "個人".into())].into(),
+            [("message".into(), "秘密の会話42".into())].into(),
             Some(turn),
         )
         .await?;
-    assert!(matches!(answer,Reply::Text(t) if t=="応答 個人"));
+    assert!(matches!(answer,Reply::Text(t) if t=="応答 秘密の会話42"));
     assert!(
         matches!(display.get(),Some(crate::runtime::Presentation::Subtext(text)) if text.starts_with("model: second time: "))
     );
     let req = requests.try_recv()?;
-    assert_eq!(req["instructions"], "custom");
+    assert!(
+        req["instructions"]
+            .as_str()
+            .unwrap()
+            .starts_with("custom\n")
+    );
+    assert!(
+        req["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["type"] == "web_search")
+    );
     assert_eq!(req["model"], "second");
     assert!(
         run(&app, 2, 10, "chat ask", &[("message", "fail")])
@@ -220,7 +232,7 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
         let req = requests.try_recv()?;
         assert_eq!(req["input"].as_array().unwrap().len(), len);
         if len == 3 {
-            assert_eq!(req["input"][1]["content"], "応答 個人");
+            assert_eq!(req["input"][1]["content"], "応答 秘密の会話42");
         }
     }
     assert!(
@@ -234,7 +246,7 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
         );
         let req = requests.try_recv()?;
         assert_eq!(req["input"].as_array().unwrap().len(), len);
-        assert!(!req.to_string().contains("個人"));
+        assert!(!req.to_string().contains("秘密の会話42"));
     }
     let busy = app.clone();
     let (started, indicator) = tokio::sync::oneshot::channel();
@@ -347,7 +359,19 @@ async fn chat_isolated_histories_permissions_and_secret() -> Result<()> {
     let app = open()?;
     run(&app, 5, 10, "chat ask", &[("message", "続き")]).await?;
     let req = requests.try_recv()?;
-    assert_eq!(req["instructions"], "custom");
+    assert!(
+        req["instructions"]
+            .as_str()
+            .unwrap()
+            .starts_with("custom\n")
+    );
+    assert!(
+        req["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["type"] == "web_search")
+    );
     assert_eq!(req["input"][0]["role"], "user");
     assert!(
         req["input"][0]["content"]
@@ -402,7 +426,7 @@ fn install_chat(app: &App) -> Result<()> {
     install(
         app,
         &artifact("chat")?,
-        [("openai-provider/text@3".into(), "openai-provider".into())].into(),
+        [("openai-provider/text@4".into(), "openai-provider".into())].into(),
     )?;
     change(
         "chat",
@@ -434,10 +458,10 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
             let last = body["input"].as_array().unwrap().last().unwrap();
             tx.send(body.clone()).unwrap();
             if last["type"] == "function_call_output" {
-                assert!(body.get("tools").is_none());
+                assert_eq!(body["tools"],json!([{"type":"web_search"}]));
                 if last["call_id"] == "fail" { return Err(StatusCode::BAD_REQUEST); }
                 if last["call_id"] == "wait" { gate.notified().await; }
-            } else if let Some(tool) = body["tools"].as_array().and_then(|tools| tools.first()) {
+            } else if let Some(tool) = body["tools"].as_array().and_then(|tools| tools.iter().find(|t|t["type"]=="function")) {
                 assert!(tool["name"].as_str().unwrap().ends_with("_remember_user"));
                 let text = last["content"].as_str().unwrap();
                 let quote = if text == "badが好き" { "発言していない" } else { text };
@@ -511,7 +535,8 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
     );
     app.mention(42, 10, 2, "公開".into(), pending()).await?;
     let req = requests.try_recv()?;
-    assert!(!req.to_string().contains("図が好き") && req.get("tools").is_none());
+    assert!(!req.to_string().contains("図が好き"));
+    assert_eq!(req["tools"], json!([{"type":"web_search"}]));
     app.mention(42, 10, 2, "写真が好き".into(), pending())
         .await?;
     assert!(!requests.try_recv()?.to_string().contains("図が好き"));
@@ -575,7 +600,10 @@ async fn internal_memory_is_scoped_and_committed_with_the_answer() -> Result<()>
             .contains("オン")
     );
     run(&app, 3, 11, "chat ask", &[("message", "図が好きだね")]).await?;
-    assert!(requests.try_recv()?.get("tools").is_none());
+    assert_eq!(
+        requests.try_recv()?["tools"],
+        json!([{"type":"web_search"}])
+    );
     Ok(())
 }
 
@@ -772,9 +800,9 @@ async fn optional_tools_use_the_provider_and_preserve_the_response_type() -> Res
             let last=input.last().unwrap();
             let text=|value:&str|Json(json!({"status":"completed","output":[{"type":"message","role":"assistant",
                 "content":[{"type":"output_text","text":value}]}]}));
-            if body.get("tools").is_none(){return text("no tools");}
+            if !body["tools"].as_array().is_some_and(|tools| tools.iter().any(|t|t["type"]=="function")) {return text("no tools");}
             let call=|tool:&str,id:&str,args:Value|{
-                let selected=body["tools"].as_array().unwrap().iter().find(|t| t["name"].as_str().unwrap().ends_with(tool)).unwrap();
+                let selected=body["tools"].as_array().unwrap().iter().find(|t| t["name"].as_str().is_some_and(|id| id.ends_with(tool))).unwrap();
                 if tool=="typst_document_2_render" {
                     assert_eq!(selected["parameters"]["required"],json!(["source"]));
                     assert_eq!(selected["parameters"]["properties"]["format"]["enum"],json!(["png","pdf"]));
@@ -1072,9 +1100,11 @@ async fn chat_reads_only_approved_history_in_the_invoking_channel() -> Result<()
                 };
                 let mut external = tools
                     .iter()
-                    .map(|tool| tool["name"].as_str().unwrap())
+                    .filter_map(|tool| tool["name"].as_str())
                     .filter(|name| !name.ends_with("_remember_user"));
-                let name = external.next().unwrap();
+                let Some(name) = external.next() else {
+                    return reply("no tools");
+                };
                 assert!(
                     external.next().is_none(),
                     "only the approved history API may be exposed"
@@ -1206,7 +1236,7 @@ async fn official_catalog_can_chain_a_render_into_an_expression() -> Result<()> 
             }
             let tools = body["tools"].as_array().unwrap();
             let call = |suffix:&str, id:&str, args:Value| {
-                let tool = tools.iter().find(|t| t["name"].as_str().unwrap().ends_with(suffix)).unwrap();
+                let tool = tools.iter().find(|t| t["name"].as_str().is_some_and(|id| id.ends_with(suffix))).unwrap();
                 json!({"type":"function_call","call_id":id,"name":tool["name"],"arguments":args.to_string()})
             };
             let output = match last["call_id"].as_str() {
@@ -1605,18 +1635,14 @@ async fn ordinary_channel_posts_keep_only_opaque_images_and_do_not_invoke_ai() -
 async fn direct_and_replied_images_reach_the_provider_once_even_after_passive_collection()
 -> Result<()> {
     use crate::app::Turn;
-    use axum::routing::get;
-    use base64::{Engine, engine::general_purpose::STANDARD};
     let dir = tempfile::tempdir()?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let (tx, mut requests) = mpsc::unbounded_channel();
-    let mut png = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::new(3, 2).write_to(&mut png, image::ImageFormat::Png)?;
-    let png = png.into_inner();
+    let expected = "https://cdn.discordapp.com/attachments/10/5/x.png?ex=ffffffff&is=10&hm=abc123";
     let image = json!({
-        "id":"5","filename":"x.png","content_type":"image/png","size":png.len(),
-        "url":"https://cdn.discordapp.com/attachments/10/5/x.png?hm=signature","proxy_url":""
+        "id":"5","filename":"x.png","content_type":"image/png","size":9876543,
+        "url":expected,"proxy_url":""
     });
     let movie = json!({
         "id":"6","filename":"long.mp4","content_type":"video/mp4","size":9000000,
@@ -1624,32 +1650,40 @@ async fn direct_and_replied_images_reach_the_provider_once_even_after_passive_co
     });
     let broken = json!({
         "id":"7","filename":"broken.png","content_type":"image/png","size":8,
-        "url":"https://cdn.discordapp.com/attachments/10/7/broken.png","proxy_url":""
+        "url":"https://cdn.discordapp.com/attachments/10/7/broken.png?ex=2&is=1&hm=dead","proxy_url":""
     });
-    let expected = format!("data:image/png;base64,{}", STANDARD.encode(&png));
-    let server = Router::new()
-        .route("/attachments/10/5/x.png", get(move || async move { png }))
-        .route(
-            "/attachments/10/7/broken.png",
-            get(|| async { b"\x89PNG\r\n\x1a\n".to_vec() }),
-        )
-        .route(
-            "/v1/responses",
-            post(move |Json(body): Json<Value>| {
-                let tx = tx.clone();
-                async move {
-                    tx.send(body).unwrap();
-                    Json(
-                        json!({"status":"completed","output":[{"type":"message","role":"assistant",
+    let server = Router::new().route(
+        "/v1/responses",
+        post(move |Json(body): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                tx.send(body).unwrap();
+                Json(
+                    json!({"status":"completed","output":[{"type":"message","role":"assistant",
                     "content":[{"type":"output_text","text":"返事"}]}]}),
-                    )
-                }
-            }),
-        );
+                )
+            }
+        }),
+    );
     tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
     let mut app = App::open(dir.path().into(), &[42], false, Default::default())?;
     Arc::get_mut(&mut app.0).unwrap().responses.endpoint =
         format!("http://{addr}/v1/responses").parse()?;
+    // Any attempt to fetch an image (including HEAD) must stay on loopback
+    // and fail this test, even if the application recovers from a failed GET.
+    let (attempt, mut outbound) = mpsc::unbounded_channel();
+    let proxy = reqwest::Proxy::custom(move |u| {
+        if u.scheme() == "https" {
+            attempt
+                .send(u.host_str().unwrap_or_default().to_owned())
+                .unwrap();
+            Some(format!("http://{addr}"))
+        } else {
+            None
+        }
+    });
+    Arc::get_mut(&mut app.0).unwrap().responses.client =
+        reqwest::Client::builder().proxy(proxy).build()?;
     app.set_message_content(true);
     install_chat(&app)?;
     run(&app, 1, 10, "chat enable", &[]).await?;
@@ -1658,7 +1692,6 @@ async fn direct_and_replied_images_reach_the_provider_once_even_after_passive_co
             message_id: Some(884),
             text: "この画像は？".into(),
             passive,
-            test_cdn: Some(addr),
             attachments: serde_json::from_value(json!([broken, image, movie]))?,
             ..Default::default()
         })
@@ -1670,7 +1703,6 @@ async fn direct_and_replied_images_reach_the_provider_once_even_after_passive_co
         reply_id: Some(884),
         text: "この画像は？".into(),
         reply_images: original(false)?.attachments,
-        test_cdn: Some(addr),
         ..Default::default()
     };
     for turn in [reply, original(false)?] {
@@ -1685,10 +1717,69 @@ async fn direct_and_replied_images_reach_the_provider_once_even_after_passive_co
         let input = request["input"].as_array().unwrap();
         let last = &input.last().unwrap()["content"];
         assert_eq!(last[1]["image_url"], expected);
-        assert_eq!(request.to_string().matches("data:image/").count(), 1);
-        assert!(!request.to_string().contains("hm=signature"));
+        assert_eq!(request.to_string().matches("hm=abc123").count(), 1);
+        assert!(!request.to_string().contains("data:image/"));
+        assert!(!request.to_string().contains("hm=dead"));
+        let state = app.0.storage.read(42)?.unwrap();
+        assert!(!std::str::from_utf8(&state)?.contains("hm=abc123"));
         run(&app, 1, 10, "chat clear", &[]).await?;
     }
+    let link = "https://images.example/test.webp?auth=abc%2Bdef&v=1";
+    let text = format!("この画像を説明して {link}");
+    run(&app, 2, 10, "chat ask", &[("message", &text)]).await?;
+    let external = requests.try_recv()?;
+    let parts = &external["input"].as_array().unwrap().last().unwrap()["content"];
+    assert_eq!(parts[1]["image_url"], link);
+    assert_eq!(external.to_string().matches("abc%2Bdef").count(), 1);
+    assert!(!std::str::from_utf8(&app.0.storage.read(42)?.unwrap())?.contains("abc%2Bdef"));
+    assert!(
+        outbound.is_empty(),
+        "the host tried to fetch {:?}",
+        outbound.try_recv()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the Rust wasm32-unknown-unknown target"]
+async fn web_search_is_auto_only_and_cites_the_source_in_discord() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/v1/responses", listener.local_addr()?);
+    let server = Router::new().route("/v1/responses", post(|Json(body): Json<Value>| async move {
+        let search = body["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool|tool["type"]=="web_search"));
+        if search {
+            Json(json!({"status":"completed","output":[
+                {"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"図書館"}},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"本日は開館。","annotations":[
+                    {"type":"url_citation","start_index":0,"end_index":6,"title":"図書館","url":"https://library.example/open"}
+                ]}]}]}))
+        } else {
+            Json(json!({"status":"completed","output":[{"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":"検索なし"}]}]}))
+        }
+    }));
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let mut app = App::open(dir.path().into(), &[42], false, Default::default())?;
+    Arc::get_mut(&mut app.0).unwrap().responses.endpoint = endpoint.parse()?;
+    install_chat(&app)?;
+    let question = ("message", "今開いてる？");
+    let text = run(&app, 2, 10, "chat ask", &[question]).await?;
+    assert_eq!(
+        text,
+        "本日は開館。 [library.example](<https://library.example/open>)"
+    );
+    assert_eq!(
+        run(&app, 2, 10, "chat ask", &[question, ("tool", "off")]).await?,
+        "検索なし"
+    );
+    app.change(
+        42,
+        &app.view(42)?.revision,
+        "chat",
+        Change::Settings([("web_search".into(), "false".into())].into()),
+    )?;
+    assert_eq!(run(&app, 2, 10, "chat ask", &[question]).await?, "検索なし");
     Ok(())
 }
 
@@ -1714,7 +1805,7 @@ mod quote {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|t| t["name"].as_str().unwrap().ends_with(name))
+                .find(|t| t["name"].as_str().is_some_and(|id| id.ends_with(name)))
                 .unwrap();
             json!({"type":"function_call","name":t["name"],"arguments":args.to_string(),"call_id":key})
         };

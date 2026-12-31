@@ -1,3 +1,5 @@
+mod citations;
+
 #[nelfie_sdk::plugin(fuel = 200_000_000)]
 mod api {
     use nelfie_sdk::{Api, ApiOutput, Context};
@@ -13,6 +15,8 @@ mod api {
         input: Vec<Message>,
         tools: Vec<Api>,
         require_tool: bool,
+        #[serde(default)]
+        web_search: bool,
         continuation: Option<Continuation>,
     }
 
@@ -111,6 +115,15 @@ mod api {
         Ok(ApiOutput::Json(json!(catalog(ctx)?).to_string()))
     }
 
+    /// 利用可能なモデル ID を列挙します。
+    #[provide(
+        path = "openai-provider/text@4.models",
+        result = r#"{"type":"array","items":{"type":"string"}}"#
+    )]
+    fn current_models(ctx: &Context, input: Value) -> Result<ApiOutput, String> {
+        models(ctx, input)
+    }
+
     /// このサーバーで利用できるモデルと、モデル指定がない場合の既定値を確認します。
     #[provide(
         path = "openai-provider/text@3.catalog",
@@ -151,6 +164,38 @@ mod api {
         uses = "http.openai.responses"
     )]
     fn generate(ctx: &Context, request: Request) -> Result<ApiOutput, String> {
+        current_generate(ctx, request)
+    }
+
+    /// 画像 URL と会話から返信または次の操作を生成します。Web 検索は任意です。
+    #[provide(
+        path = "openai-provider/text@4.generate",
+        parameters = r#"{
+            "type":"object","additionalProperties":false,
+            "required":["model","instructions","input","tools","require_tool"],
+            "properties":{
+                "model":{"type":"string"},"instructions":{"type":"string"},"require_tool":{"type":"boolean"},"web_search":{"type":"boolean"},
+                "input":{"type":"array","items":{"type":"object","required":["role","content"],
+                    "properties":{"role":{"enum":["user","assistant"]},"content":{"type":"string"},"images":{"type":"array","items":{"type":"string","pattern":"^(nelfie:[a-f0-9]{32}|https://[^\\s]+)$"},"maxItems":8}},"additionalProperties":false}},
+                "tools":{"type":"array","items":{"type":"object","required":["name","description","parameters","output"],
+                    "properties":{"name":{"type":"string"},"description":{"type":"string"},"parameters":{"type":"object"},
+                        "output":{"enum":["json","file"]},"result":{}},"additionalProperties":false}},
+                "continuation":{"type":"object","required":["items","results"],"additionalProperties":false,
+                    "properties":{"items":{"type":"array"},"results":{"type":"array","items":{
+                        "type":"object","required":["id","output"],"additionalProperties":false,
+                        "properties":{"id":{"type":"string"},"output":{"type":"string"},"image":{"type":"string","pattern":"^(nelfie:[a-f0-9]{32}|https://[^\\s]+)$"}}}}}}
+            }
+        }"#,
+        result = r#"{"type":"object","oneOf":[
+            {"properties":{"kind":{"const":"text"},"text":{"type":"string"}},"required":["kind","text"],"additionalProperties":false},
+            {"properties":{"kind":{"const":"tools"},"continuation":{"type":"array"},"calls":{"type":"array","minItems":1,
+                "items":{"type":"object","required":["id","name","arguments"],"properties":{
+                    "id":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}}}}},
+                "required":["kind","continuation","calls"],"additionalProperties":false}
+        ]}"#,
+        uses = "http.openai.responses"
+    )]
+    fn current_generate(ctx: &Context, request: Request) -> Result<ApiOutput, String> {
         if !catalog(ctx)?.contains(&request.model.as_str()) {
             return Err("許可されていないモデルです。".into());
         }
@@ -182,6 +227,11 @@ mod api {
                 "parameters":tool.parameters, "strict":false
             }));
             names.insert(name, tool.name);
+        }
+        // Hosted search runs entirely inside the Responses API. It has no
+        // function name or plugin call ID, and must not shift local aliases.
+        if request.web_search {
+            tools.push(json!({"type":"web_search"}));
         }
         let mut body = Body {
             model: request.model,
@@ -229,7 +279,7 @@ mod api {
         let mut answering = false;
         for item in &round.items {
             match item["type"].as_str() {
-                Some("reasoning") if !answering => (),
+                Some("reasoning" | "web_search_call") if !answering => (),
                 Some("message") if !answering && item["role"] == "assistant" => (),
                 Some("function_call")
                     if !answering
@@ -280,22 +330,12 @@ mod api {
         ids: &mut BTreeSet<String>,
     ) -> Result<Generation, String> {
         let mut calls = Vec::new();
-        let mut text = Vec::new();
+        let mut parts = Vec::new();
         for item in &items {
             match item["type"].as_str() {
-                Some("reasoning") => (),
+                Some("reasoning" | "web_search_call") => (),
                 Some("message") if item["role"] == "assistant" => {
-                    for part in item["content"].as_array().ok_or("応答内容がありません")?
-                    {
-                        text.push(
-                            match part["type"].as_str() {
-                                Some("output_text") => part["text"].as_str(),
-                                Some("refusal") => part["refusal"].as_str(),
-                                _ => None,
-                            }
-                            .ok_or("応答内容が不正です")?,
-                        );
-                    }
+                    parts.extend(item["content"].as_array().ok_or("応答内容がありません")?);
                 }
                 Some("function_call") => {
                     if calls.len() == MAX_CALLS {
@@ -322,7 +362,7 @@ mod api {
             // The host already checked status=completed. After tool use an empty
             // caption is valid. Only the caller knows which files it retained.
             return Ok(Generation::Text {
-                text: text.join("\n"),
+                text: crate::citations::answer(parts)?,
             });
         }
         history.extend(items);
@@ -338,6 +378,54 @@ mod api {
 
         fn call(id: &str) -> Value {
             json!({"type":"function_call","call_id":id,"name":"t0_roll","arguments":"{}"})
+        }
+
+        #[test]
+        fn hosted_search_is_replayed_without_requesting_a_plugin_result() {
+            let search = json!({
+                "type":"web_search_call", "id":"ws_1", "status":"completed",
+                "action":{"type":"search","queries":["Nelfie"]}
+            });
+            let names = BTreeMap::from([("t0_roll".into(), "dice.roll".into())]);
+            let Generation::Tools {
+                calls,
+                continuation,
+            } = parse_output(
+                vec![search.clone(), call("a")],
+                vec![],
+                &names,
+                &mut BTreeSet::new(),
+            )
+            .unwrap()
+            else {
+                panic!("expected only the local function to require a result");
+            };
+            assert_eq!(calls.len(), 1);
+            let resumed = resume(
+                Continuation {
+                    items: continuation,
+                    results: vec![ToolResult {
+                        id: calls[0].id.clone(),
+                        output: "6".into(),
+                        image: None,
+                    }],
+                },
+                &mut BTreeSet::new(),
+            )
+            .unwrap();
+            assert_eq!(resumed[0], search);
+            assert_eq!(resumed[2]["call_id"], "a");
+            let message = json!({"type":"message","role":"assistant","content":[{
+                "type":"output_text","text":"結果 6",
+                "annotations":[{"type":"url_citation","start_index":0,"end_index":2,
+                    "url":"https://example.org/source","title":"source"}]
+            }]});
+            let Generation::Text { text } =
+                parse_output(vec![message], resumed, &names, &mut BTreeSet::new()).unwrap()
+            else {
+                panic!("expected an annotated answer");
+            };
+            assert!(text.contains("https://example.org/source") && text.contains('6'));
         }
 
         #[test]

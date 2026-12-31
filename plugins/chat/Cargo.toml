@@ -1,6 +1,6 @@
 [package]
 name = "chat"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2024"
 description = "画像・ツール対応の AI チャット。好みや話し方の自動記憶は個人用と公開メンション用で別々に既定オン。同じサーバー内で利用し、推論先に送信します。停止は /chat memory。"
 

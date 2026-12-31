@@ -1,4 +1,4 @@
-//! Validate Discord images before they can enter the conversation cache.
+//! Decode and bound Discord images requested by binary tools.
 use super::MAX_IMAGE;
 use crate::services::UserError;
 use anyhow::{Context, Result, bail, ensure};

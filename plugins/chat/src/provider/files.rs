@@ -4,8 +4,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-// Only the declared fields are resolvable. The model sees neither a capability
-// nor a CDN URL, even for a file generated in an earlier tool round.
+// Only declared file fields resolve labels. The labels map to handles even
+// when a signed URL is used for vision in the same request.
 #[derive(Default)]
 pub(crate) struct FileInputs {
     tools: BTreeMap<String, Value>,
@@ -213,6 +213,7 @@ mod tests {
                 parameters: json!({"properties":{"assets":{"items":{"format":"nelfie-file"}}}}),
             }],
             require_tool: false,
+            web_search: false,
             continuation: None,
         };
         let mut inputs = FileInputs::for_tools(&mut request.tools);
@@ -229,6 +230,24 @@ mod tests {
                 omitted: vec!["添付は1件4 MiB、12件までです。".into()],
             },
         );
+        let signed = "https://cdn.discordapp.com/attachments/1/2/x.png?ex=ffffffff&hm=signature";
+        let external = "https://example.org/image.jpg";
+        request.resolve_images(&BTreeMap::from([
+            ("old12".into(), signed.into()),
+            ("new".into(), external.into()),
+        ]));
+        let last = request.input.last().unwrap();
+        assert_eq!(last["images"], json!([signed, external]));
+        assert!(!last["content"].as_str().unwrap().contains("signature"));
+        assert!(
+            request
+                .input
+                .iter()
+                .any(|m| m["images"] == json!(["generated"]))
+        );
+        history.append(question, "返事".into(), vec![]);
+        let saved = serde_json::to_string(&history).unwrap();
+        assert!(!saved.contains(signed) && !saved.contains(external));
         assert_eq!(inputs.labels.len(), 5);
         let args =
             json!({"assets":["image1","image2","image3","image4","file1"],"caption":"image1"});

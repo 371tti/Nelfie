@@ -142,7 +142,7 @@ impl History {
         } else {
             std::mem::take(&mut channel.history)
         };
-        let provider = ctx.provider_id("openai-provider/text@3")?;
+        let provider = ctx.provider_id("openai-provider/text@4")?;
         if history.provider != provider {
             history = Self {
                 provider,

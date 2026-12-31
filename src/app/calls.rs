@@ -9,6 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU8, Ordering},
@@ -67,6 +68,8 @@ pub struct Access {
     exchange: exchange::Exchange,
     progress: AtomicU8,
     context_read: AtomicBool,
+    expose_urls: bool,
+    image_urls: Arc<BTreeMap<String, String>>,
     batch_read: AtomicBool,
     previews: AtomicU8,
     pub(crate) completing: bool,
@@ -104,6 +107,12 @@ impl Access {
                 exchange: Default::default(),
                 progress: AtomicU8::new(4),
                 context_read: Default::default(),
+                expose_urls: call
+                    .command
+                    .uses
+                    .iter()
+                    .any(|s| s == policy::ATTACHMENT_URLS),
+                image_urls: Default::default(),
                 batch_read: Default::default(),
                 previews: AtomicU8::new(8),
                 completing,
@@ -136,6 +145,12 @@ impl Access {
             exchange: Default::default(),
             progress: AtomicU8::new(0),
             context_read: Default::default(),
+            expose_urls: false,
+            image_urls: if optional {
+                Default::default()
+            } else {
+                self.image_urls.clone()
+            },
             batch_read: Default::default(),
             previews: AtomicU8::new(8),
             completing: self.completing,
@@ -320,6 +335,11 @@ impl Access {
             .image_scope(&draft.image)
             .context(UserError("この画像の利用は許可されていません。".into()))?;
         self.app
+            .0
+            .images
+            .materialize(&self.app.0.responses.client, scope, &draft.image)
+            .await?;
+        self.app
             .prepare_expression(scope, &self.revision, draft, self.destination, &self.files)
             .await
     }
@@ -346,7 +366,7 @@ impl Access {
         Ok(Data::Json(serde_json::to_string(&record)?))
     }
 
-    async fn conversation_context(&self, arguments: Value) -> Result<Data> {
+    async fn conversation_context(&mut self, arguments: Value) -> Result<Data> {
         let scope = self.scope.as_ref().context("会話の情報を利用できません")?;
         ensure!(
             !self.context_read.swap(true, Ordering::Relaxed),
@@ -375,27 +395,31 @@ impl Access {
             self.app
                 .0
                 .images
-                .context(
-                    |url| super::turn::fetch_image(&self.app.0.responses.client, url),
-                    scope,
-                    turn,
-                    &options,
-                    previous,
-                )
+                .context(scope, turn, &options, previous)
                 .await?
         } else {
             serde_json::json!({"metadata":"","images":[],"omitted":[]})
         };
-        if let Some(history) = options.history_images {
-            let current = context["images"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(Value::as_str);
-            let ids = current.chain(history.iter().map(String::as_str));
-            context["available_images"] =
-                serde_json::to_value(self.app.0.images.available(scope, ids))?;
+        let current = context["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str);
+        let history = options.history_images.as_deref().unwrap_or_default();
+        let (available, urls) = if context["passive"] == true {
+            (Vec::new(), BTreeMap::new())
+        } else {
+            self.app
+                .0
+                .images
+                .available(scope, current.chain(history.iter().map(String::as_str)))
+        };
+        let available = serde_json::to_value(available)?;
+        context["available_images"] = available;
+        if self.expose_urls {
+            context["image_urls"] = serde_json::to_value(&urls)?;
         }
+        self.image_urls = Arc::new(urls);
         Ok(Data::Json(context.to_string()))
     }
 
@@ -432,7 +456,13 @@ impl Access {
                 .context(UserError("提供元に API キーを設定してください。".into()))?
         };
         self.app
-            .post_responses(self.guild, key, self.scope.as_ref(), input)
+            .post_responses(
+                self.guild,
+                key,
+                self.scope.as_ref(),
+                &self.image_urls,
+                input,
+            )
             .await
     }
 
@@ -489,6 +519,15 @@ impl Access {
         nelfie_file_refs::visit(&op.parameters, &mut arguments, &mut |id, image| {
             self.delegate(&mut access, id, image)
         })?;
+        // Binary tool arguments are the sole reason to download Discord
+        // images here. Provider requests carry strings, not file arguments.
+        for (id, scope) in &access.exchange.images {
+            self.app
+                .0
+                .images
+                .materialize(&self.app.0.responses.client, scope, id)
+                .await?;
+        }
         let _permits = self.app.admit(self.guild, &slots, &op.uses)?;
         tokio::select! {
             biased;

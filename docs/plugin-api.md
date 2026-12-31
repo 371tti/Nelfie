@@ -105,7 +105,7 @@ fn double_number(_: &nelfie_sdk::Context, input: std::collections::BTreeMap<Stri
 
 [Expressions](../plugins/expressions/src/lib.rs) と同じく、入力スキーマのトップレベルの `image` を `{"type":"string","format":"nelfie-image"}` と宣言する。Chat は質問ごとに添付・生成画像に短いラベルを付け、モデルが選んだラベルを呼び出し時だけ画像参照に変換する。Chat 以外の呼び出し元は、`discord.context` で受け取った参照や `ctx.image_ref(&file)?` で得た参照を渡せる。
 
-提供元が `discord.expressions.prepare` を宣言して `ctx.call` に `image`、`kind`（`emoji` または `sticker`）、`name`、`crop`（真偽値）を渡すと、Core が選択された 1 枚を変換し、添付ファイルを返す。Wasm は画像本体や Discord の署名付き URL を取得できない。最終返信に添付した変換結果だけに[登録ボタン](tools.md#絵文字スタンプを作る)が付く。
+提供元が `discord.expressions.prepare` を宣言して `ctx.call` に `image`、`kind`（`emoji` または `sticker`）、`name`、`crop`（真偽値）を渡すと、Core が選択された 1 枚を変換し、添付ファイルを返す。絵文字化のために署名付き URL をプラグインに渡す必要はない。推論に URL を使う場合は [専用権限](sdk.md) を宣言する。最終返信に添付した変換結果だけに[登録ボタン](tools.md#絵文字スタンプを作る)が付く。
 
 ## 利用する
 

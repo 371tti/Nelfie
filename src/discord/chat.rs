@@ -97,7 +97,23 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message, collect: bool) -> Op
         .filter(|file| !file.ephemeral)
         .cloned()
         .collect();
-    if text.is_empty() && reply_images.is_empty() && msg.attachments.is_empty() {
+    let mut reply_links = Vec::new();
+    let excerpt = parent.map(|p| {
+        let content = if reply {
+            answer_text(&p.content)
+        } else {
+            &p.content
+        };
+        crate::app::extract_image_links(content, &mut reply_links)
+            .chars()
+            .take(600)
+            .collect::<String>()
+    });
+    if text.is_empty()
+        && reply_images.is_empty()
+        && reply_links.is_empty()
+        && msg.attachments.is_empty()
+    {
         return None;
     }
     let mentions: Vec<_> = msg.mentions.iter().filter(|u| u.id.get()!=bot).take(20).map(|u|
@@ -110,7 +126,7 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message, collect: bool) -> Op
         "reply_to":parent.map(|p| json!({
             "message":message_link(guild,p), "message_id":p.id.to_string(),
             "author":author(&p.author,p.member.as_ref().and_then(|m| m.nick.as_deref())),
-            "excerpt":if reply { answer_text(&p.content) } else { &p.content }.chars().take(600).collect::<String>()
+            "excerpt":excerpt
         })),
     });
     Some(Turn {
@@ -122,6 +138,7 @@ pub(super) fn incoming(guild: u64, bot: u64, msg: &Message, collect: bool) -> Op
         message_id: Some(msg.id.get()),
         reply_id: parent.map(|p| p.id.get()),
         reply_images,
+        reply_links,
         ..Default::default()
     })
 }
@@ -437,6 +454,12 @@ mod tests {
         assert!(!turn.requires_context);
         assert!(turn.metadata.contains("yuki"));
         assert!(turn.metadata.contains("model: test time: 320 ms"));
+        msg.content = "<@42>".into();
+        let link = "https://images.example/test.png?key=Q%2B";
+        msg.referenced_message.as_mut().unwrap().content = link.into();
+        let turn = incoming(1, 42, &msg, false).unwrap();
+        assert_eq!(turn.reply_links, [link]);
+        assert!(!turn.metadata.contains("key="));
         msg.author.bot = true;
         assert!(incoming(1, 42, &msg, false).is_none());
         msg.author.bot = false;

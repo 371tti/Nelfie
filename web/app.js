@@ -369,6 +369,7 @@ const operations = new Map([
   ['discord.files', {label: '添付ファイル', title: '投稿と返信元の添付ファイルの取得', description: 'コマンドや呼び出し元の投稿、返信元の添付ファイルを読み取り、指定した連携先に渡せる'}],
   ['files.exchange', {label: 'ファイル交換', title: '一時ファイルの読み書きと添付', description: '受け取ったファイルの内容を読み、作成したファイルを返信に添付したり別のツールに渡したりする'}],
   ['discord.context', {label: '発言者・画像', title: '発言者、返信元、添付画像の利用', description: '発言者やメンション先の名前・ID、投稿や操作の ID と時刻、返信元の本文や画像、添付・生成画像を会話に含める。連携先の AI にも送信できる'}],
+  ['discord.attachments.urls', {label: '画像 URL', title: '添付画像の署名付き URL', description: '投稿・返信元・会話履歴の添付画像を開ける一時 URL を受け取る。連携先の AI にも渡せる。URL を知る人は期限内に画像を取得できる'}],
   ['discord.expressions.prepare', {label: '絵文字・スタンプ', title: '絵文字・スタンプの作成', description: '指定した画像を PNG に変換し、依頼者が追加ボタンを押したときだけサーバーに登録する。本人と Bot の両方にエクスプレッション作成権限が必要'}],
   ['discord.progress', {label: '進捗表示', title: '返信中の進捗表示', description: '処理中に返信を更新する。最終結果は同じメッセージに表示する'}],
   ['http.openai.responses', {label: 'OpenAI 送信', title: 'OpenAI への送信', description: '入力と会話履歴を api.openai.com/v1/responses に送信する（設定した API キーの利用料金が発生します）'}],

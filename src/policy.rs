@@ -23,6 +23,7 @@ pub const PERSONAL: &str = "storage.personal";
 pub const CHANNEL: &str = "storage.channel";
 pub const ACTOR: &str = "discord.actor";
 pub const CONTEXT: &str = "discord.context";
+pub const ATTACHMENT_URLS: &str = "discord.attachments.urls";
 pub const EXCHANGE: &str = "files.exchange";
 pub const UPLOADS: &str = "discord.files";
 pub const MESSAGE: &str = "discord.message";
@@ -55,6 +56,7 @@ pub fn builtin(id: &str) -> bool {
             | ACTOR
             | MENU
             | CONTEXT
+            | ATTACHMENT_URLS
             | PROGRESS
     )
 }
